@@ -53,6 +53,392 @@
         <div class="bg-primary text-primary-content p-4 rounded-t-2xl">
           
           <h2 class="card-title text-xl font-bold text-white">
+            <a href="https://nedbatchelder.com/blog/202611/human_sorting_hardened" class="hover:underline"
+              >Human sorting, hardened</a
+            >
+          </h2>
+          
+        </div>
+
+        <!-- Content Section -->
+        <div class="p-4 flex-grow overflow-hidden">
+          <p class="text-base-content">
+            <p>&#8220;Human sorting&#8221; is sorting strings (usually file names) so that any numbers
+in the names come out in the right order. For example, &#8220;file10.txt&#8221; should come
+after &#8220;file2.txt&#8221;, but regular sorting will put them in the wrong order.  I&#8217;ve
+written twice before about the function to do this
+(<a href="https://nedbatchelder.com/blog/200712/human_sorting">Human sorting</a> and
+<a href="https://nedbatchelder.com/blog/202503/human_sorting_improved">Human sorting improved</a>), but there&#8217;s more to say about
+it.</p><p>One effect of AI these days is bug reports for obscure edge cases. As a
+maintainer, it&#8217;s been a challenge first to read through them all, and then to
+decide which ones deserve a fix. It&#8217;s tempting to fix every little thing no
+matter how unlikely it is to happen in the real world. But every fix costs time,
+energy and focus. Every fix comes with risks in the form of new bugs or changed
+behavior. So some long-tail issues should be marked as &#8220;won&#8217;t fix.&#8221;</p><p>But this one intrigued me: if a file name includes a numeric component with
+4301 digits, then the human sorting function fails. Buh?</p><p>Before we get to the current problem, here&#8217;s the original &#8220;buggy&#8221; code,
+slightly simplified:</p><blockquote class="code"><div class="source"><pre class="python"><span class="k">def</span><span class="w">&#xa0;</span><span class="nf">human_key</span><span class="p">(</span><span class="n">s</span><span class="p">:</span>&#xa0;<span class="nb">str</span><span class="p">)</span>&#xa0;<span class="o">-&gt;</span>&#xa0;<span class="nb">tuple</span><span class="p">[</span><span class="nb">list</span><span class="p">[</span><span class="nb">str</span>&#xa0;<span class="o">|</span>&#xa0;<span class="nb">int</span><span class="p">],</span>&#xa0;<span class="nb">str</span><span class="p">]:</span>
+<br /><span class="w">&#xa0;&#xa0;&#xa0;&#xa0;</span><span class="sd">"""Turn&#xa0;a&#xa0;string&#xa0;into&#xa0;a&#xa0;sortable&#xa0;value&#xa0;that&#xa0;works&#xa0;how&#xa0;humans&#xa0;expect.</span>
+<br />
+<br /><span class="sd">&#xa0;&#xa0;&#xa0;&#xa0;"z23A"&#xa0;-&gt;&#xa0;(["z",&#xa0;23,&#xa0;"A"],&#xa0;"z23A")</span>
+<br />
+<br /><span class="sd">&#xa0;&#xa0;&#xa0;&#xa0;"""</span>
+<br />&#xa0;&#xa0;&#xa0;&#xa0;<span class="k">def</span><span class="w">&#xa0;</span><span class="nf">try_int</span><span class="p">(</span><span class="n">s</span><span class="p">:</span>&#xa0;<span class="nb">str</span><span class="p">)</span>&#xa0;<span class="o">-&gt;</span>&#xa0;<span class="nb">str</span>&#xa0;<span class="o">|</span>&#xa0;<span class="nb">int</span><span class="p">:</span>
+<br /><span class="w">&#xa0;&#xa0;&#xa0;&#xa0;&#xa0;&#xa0;&#xa0;&#xa0;</span><span class="sd">"""If&#xa0;`s`&#xa0;is&#xa0;a&#xa0;number,&#xa0;return&#xa0;an&#xa0;int,&#xa0;else&#xa0;`s`&#xa0;unchanged."""</span>
+<br />&#xa0;&#xa0;&#xa0;&#xa0;&#xa0;&#xa0;&#xa0;&#xa0;<span class="k">try</span><span class="p">:</span>
+<br />&#xa0;&#xa0;&#xa0;&#xa0;&#xa0;&#xa0;&#xa0;&#xa0;&#xa0;&#xa0;&#xa0;&#xa0;<span class="k">return</span>&#xa0;<span class="nb">int</span><span class="p">(</span><span class="n">s</span><span class="p">)</span>
+<br />&#xa0;&#xa0;&#xa0;&#xa0;&#xa0;&#xa0;&#xa0;&#xa0;<span class="k">except</span>&#xa0;<span class="ne">ValueError</span><span class="p">:</span>
+<br />&#xa0;&#xa0;&#xa0;&#xa0;&#xa0;&#xa0;&#xa0;&#xa0;&#xa0;&#xa0;&#xa0;&#xa0;<span class="k">return</span>&#xa0;<span class="n">s</span>
+<br />
+<br />&#xa0;&#xa0;&#xa0;&#xa0;<span class="n">parts</span>&#xa0;<span class="o">=</span>&#xa0;<span class="n">re</span><span class="o">.</span><span class="n">split</span><span class="p">(</span><span class="sa">r</span><span class="s2">"(\d+)"</span><span class="p">,</span>&#xa0;<span class="n">s</span><span class="p">)</span>
+<br />&#xa0;&#xa0;&#xa0;&#xa0;<span class="n">split_key</span>&#xa0;<span class="o">=</span>&#xa0;<span class="p">[</span><span class="n">try_int</span><span class="p">(</span><span class="n">c</span><span class="p">)</span>&#xa0;<span class="k">for</span>&#xa0;<span class="n">c</span>&#xa0;<span class="ow">in</span>&#xa0;<span class="n">parts</span><span class="p">]</span>
+<br />&#xa0;&#xa0;&#xa0;&#xa0;<span class="k">return</span>&#xa0;<span class="p">(</span><span class="n">split_key</span><span class="p">,</span>&#xa0;<span class="n">s</span><span class="p">)</span>
+<br />
+<br /><span class="k">def</span><span class="w">&#xa0;</span><span class="nf">human_sorted</span><span class="p">(</span><span class="n">strings</span><span class="p">:</span>&#xa0;<span class="n">Iterable</span><span class="p">[</span><span class="nb">str</span><span class="p">])</span>&#xa0;<span class="o">-&gt;</span>&#xa0;<span class="nb">list</span><span class="p">[</span><span class="nb">str</span><span class="p">]:</span>
+<br /><span class="w">&#xa0;&#xa0;&#xa0;&#xa0;</span><span class="sd">"""Sort&#xa0;the&#xa0;given&#xa0;iterable&#xa0;of&#xa0;strings&#xa0;the&#xa0;way&#xa0;that&#xa0;humans&#xa0;expect."""</span>
+<br />&#xa0;&#xa0;&#xa0;&#xa0;<span class="k">return</span>&#xa0;<span class="nb">sorted</span><span class="p">(</span><span class="n">strings</span><span class="p">,</span>&#xa0;<span class="n">key</span><span class="o">=</span><span class="n">human_key</span><span class="p">)</span>
+<br /></pre></div>
+</blockquote><p>It splits the string into parts alternating between runs of digits and runs
+of non-digits.  It uses <code>try_int</code> on all of them, which turns the digits
+into ints and leaves the non-digits as strings. That gives us a list of words
+and numbers that can be compared to do the sort we need.</p><p>The problem now is with that 4301-digit run. Since 2022, Python&#8217;s
+string-to-integer conversion has had a limit on the number of digits that can be
+converted. This is to prevent denial of service attacks based on the quadratic
+time to convert a string to an int.  The default limit is 4300 digits. If a
+string is longer than that, <code>int()</code> raises a ValueError.</p><p>But we were counting on ValueError to mean &#8220;this isn&#8217;t an integer&#8221;, and to
+separate words from digits. Now that too-long number makes <code>try_int</code> return
+the string un-converted, and using it as a sort key will try to compare an int
+to a string, failing with:</p><blockquote class="code"><div class="source"><pre class="text"><span>TypeError:&#xa0;'&lt;'&#xa0;not&#xa0;supported&#xa0;between&#xa0;instances&#xa0;of&#xa0;'int'&#xa0;and&#xa0;'str'</span>
+<br /></pre></div>
+</blockquote><p>Of course, it&#8217;s absurd to be concerned that an actual file name will include
+a run of more than 4300 digits. But I&#8217;ve been tweaking this function over
+decades, and I like fiddling with it.  The <a href="/blog/200712/human_sorting#comments" rel="external noopener">comments on the
+original post</a> offered a number of alternative implementations, a few of
+which would have avoided this problem.</p><p>Rather than try to convert all of the parts of the name, we know from how
+<code>re.split</code> works that the parts will alternate between words and numbers,
+starting with a word even if it&#8217;s just an empty string.  So we can attempt
+conversion only for the parts that we know are digits.</p><p>First, we replace <code>try_int</code> with a function to safely convert digit
+spans into numbers:</p><blockquote class="code"><div class="source"><pre class="python"><span class="k">def</span><span class="w">&#xa0;</span><span class="nf">number</span><span class="p">(</span><span class="n">s</span><span class="p">:</span>&#xa0;<span class="nb">str</span><span class="p">)</span>&#xa0;<span class="o">-&gt;</span>&#xa0;<span class="nb">float</span><span class="p">:</span>
+<br /><span class="w">&#xa0;&#xa0;&#xa0;&#xa0;</span><span class="sd">"""Convert&#xa0;s&#xa0;to&#xa0;a&#xa0;number&#xa0;with&#xa0;no&#xa0;errors."""</span>
+<br />&#xa0;&#xa0;&#xa0;&#xa0;<span class="k">try</span><span class="p">:</span>
+<br />&#xa0;&#xa0;&#xa0;&#xa0;&#xa0;&#xa0;&#xa0;&#xa0;<span class="k">return</span>&#xa0;<span class="nb">int</span><span class="p">(</span><span class="n">s</span><span class="p">)</span>
+<br />&#xa0;&#xa0;&#xa0;&#xa0;<span class="k">except</span>&#xa0;<span class="ne">ValueError</span><span class="p">:</span>
+<br />&#xa0;&#xa0;&#xa0;&#xa0;&#xa0;&#xa0;&#xa0;&#xa0;<span class="c1">#&#xa0;This&#xa0;only&#xa0;happens&#xa0;if&#xa0;the&#xa0;number&#xa0;is&#xa0;too&#xa0;large&#xa0;to&#xa0;convert&#xa0;to&#xa0;an&#xa0;int.</span>
+<br />&#xa0;&#xa0;&#xa0;&#xa0;&#xa0;&#xa0;&#xa0;&#xa0;<span class="k">return</span>&#xa0;<span class="nb">float</span><span class="p">(</span><span class="s2">"inf"</span><span class="p">)</span>
+<br /></pre></div>
+</blockquote><p>Now we can create <code>split_key</code> differently by only converting the
+odd-numbered parts:</p><blockquote class="code"><div class="source"><pre class="python"><span class="n">split_key</span>&#xa0;<span class="o">=</span>&#xa0;<span class="p">[(</span><span class="n">number</span><span class="p">(</span><span class="n">p</span><span class="p">)</span>&#xa0;<span class="k">if</span>&#xa0;<span class="n">i</span>&#xa0;<span class="o">%</span>&#xa0;<span class="mi">2</span>&#xa0;<span class="k">else</span>&#xa0;<span class="n">p</span><span class="p">)</span>&#xa0;<span class="k">for</span>&#xa0;<span class="n">i</span><span class="p">,</span>&#xa0;<span class="n">p</span>&#xa0;<span class="ow">in</span>&#xa0;<span class="nb">enumerate</span><span class="p">(</span><span class="n">parts</span><span class="p">)]</span>
+<br /></pre></div>
+</blockquote><p>It&#8217;s tempting to check whether a part starts with a digit:</p><blockquote class="code"><div class="source"><pre class="python"><span class="n">split_key</span>&#xa0;<span class="o">=</span>&#xa0;<span class="p">[(</span><span class="n">number</span><span class="p">(</span><span class="n">p</span><span class="p">)</span>&#xa0;<span class="k">if</span>&#xa0;<span class="n">p</span><span class="p">[:</span><span class="mi">1</span><span class="p">]</span><span class="o">.</span><span class="n">isdigit</span><span class="p">()</span>&#xa0;<span class="k">else</span>&#xa0;<span class="n">p</span><span class="p">)</span>&#xa0;<span class="k">for</span>&#xa0;<span class="n">p</span>&#xa0;<span class="ow">in</span>&#xa0;<span class="n">parts</span><span class="p">]</span>
+<br /></pre></div>
+</blockquote><p>But <code>isdigit()</code> gets us into Unicode difficulties because <code>\d</code> and
+<code>isdigit()</code> disagree on what count as digits.  Something odd like
+<code>"a1²b"</code> would be split into <code>['a', '1', '²b']</code>, and
+<code>'²'.isdigit()</code> is true, so now we&#8217;d be mistaking words for numbers.</p><p>Another even-odd approach, but it&#8217;s too fancy:</p><blockquote class="code"><div class="source"><pre class="python"><span class="n">converters</span>&#xa0;<span class="o">=</span>&#xa0;<span class="n">itertools</span><span class="o">.</span><span class="n">cycle</span><span class="p">([</span><span class="nb">str</span><span class="p">,</span>&#xa0;<span class="n">number</span><span class="p">])</span>
+<br /><span class="n">split_key</span>&#xa0;<span class="o">=</span>&#xa0;<span class="p">[</span><span class="n">fn</span><span class="p">(</span><span class="n">part</span><span class="p">)</span>&#xa0;<span class="k">for</span>&#xa0;<span class="n">fn</span><span class="p">,</span>&#xa0;<span class="n">part</span>&#xa0;<span class="ow">in</span>&#xa0;<span class="nb">zip</span><span class="p">(</span><span class="n">converters</span><span class="p">,</span>&#xa0;<span class="n">parts</span><span class="p">)]</span>
+<br /></pre></div>
+</blockquote><p>In the end, though this is a long-tail bug, I fixed the human sort function;
+it was a tiny isolated fix. Also, I don&#8217;t like having a function that works only
+99.9999% of the time. And maybe it&#8217;s still not done: there are probably other
+odd edge cases that could be a problem here. If I hear of those, I might make
+more fixes.</p><p>The AI fire-hose of issues and pull requests requires me to exercise and
+strengthen my &#8220;won&#8217;t fix&#8221; muscle. But I also get to choose where to make a fix
+just because it pleases me.</p><p><b>Update:</b> <a href="https://social.afront.org/@stylus/117679145301569683" rel="external noopener">Jeff Epler suggested</a> a few clever
+alternatives.  The 4300-digit limit is only applied to base 10 conversion. If we
+interpret digit spans as base 16, there&#8217;s no limit on length, and the resulting
+ints will sort the same as their base 10 counterparts.  No helper function is
+needed at all.  As an added bonus, there are now no floats, so the type hinting
+can be more straighforward.  The result is satisfyingly compact:</p><blockquote class="code"><div class="source"><pre class="python"><span class="k">def</span><span class="w">&#xa0;</span><span class="nf">_human_key</span><span class="p">(</span><span class="n">s</span><span class="p">:</span>&#xa0;<span class="nb">str</span><span class="p">)</span>&#xa0;<span class="o">-&gt;</span>&#xa0;<span class="nb">tuple</span><span class="p">[</span><span class="nb">list</span><span class="p">[</span><span class="nb">str</span>&#xa0;<span class="o">|</span>&#xa0;<span class="nb">int</span><span class="p">],</span>&#xa0;<span class="nb">str</span><span class="p">]:</span>
+<br /><span class="w">&#xa0;&#xa0;&#xa0;&#xa0;</span><span class="sd">"""Turn&#xa0;a&#xa0;string&#xa0;into&#xa0;a&#xa0;list&#xa0;of&#xa0;string&#xa0;and&#xa0;number&#xa0;chunks.</span>
+<br />
+<br /><span class="sd">&#xa0;&#xa0;&#xa0;&#xa0;"z23a"&#xa0;-&gt;&#xa0;(["z",&#xa0;35,&#xa0;"a"],&#xa0;"z23a")</span>
+<br />
+<br /><span class="sd">&#xa0;&#xa0;&#xa0;&#xa0;Runs&#xa0;of&#xa0;digits&#xa0;are&#xa0;converted&#xa0;using&#xa0;base&#xa0;16&#xa0;because&#xa0;it&#xa0;has&#xa0;no&#xa0;digit&#xa0;limit,</span>
+<br /><span class="sd">&#xa0;&#xa0;&#xa0;&#xa0;and&#xa0;the&#xa0;numbers&#xa0;will&#xa0;sort&#xa0;the&#xa0;same&#xa0;as&#xa0;if&#xa0;they&#xa0;were&#xa0;interpreted&#xa0;as&#xa0;base&#xa0;10.</span>
+<br /><span class="sd">&#xa0;&#xa0;&#xa0;&#xa0;The&#xa0;original&#xa0;string&#xa0;is&#xa0;appended&#xa0;as&#xa0;a&#xa0;last&#xa0;value&#xa0;to&#xa0;ensure&#xa0;the&#xa0;key&#xa0;is&#xa0;unique</span>
+<br /><span class="sd">&#xa0;&#xa0;&#xa0;&#xa0;enough&#xa0;so&#xa0;that&#xa0;"x1y"&#xa0;and&#xa0;"x001y"&#xa0;can&#xa0;be&#xa0;distinguished.</span>
+<br /><span class="sd">&#xa0;&#xa0;&#xa0;&#xa0;"""</span>
+<br />&#xa0;&#xa0;&#xa0;&#xa0;<span class="n">parts</span>&#xa0;<span class="o">=</span>&#xa0;<span class="n">re</span><span class="o">.</span><span class="n">split</span><span class="p">(</span><span class="sa">r</span><span class="s2">"(\d+)"</span><span class="p">,</span>&#xa0;<span class="n">s</span><span class="p">)</span>
+<br />&#xa0;&#xa0;&#xa0;&#xa0;<span class="n">split_key</span>&#xa0;<span class="o">=</span>&#xa0;<span class="p">[(</span><span class="nb">int</span><span class="p">(</span><span class="n">p</span><span class="p">,</span>&#xa0;<span class="n">base</span><span class="o">=</span><span class="mi">16</span><span class="p">)</span>&#xa0;<span class="k">if</span>&#xa0;<span class="n">i</span>&#xa0;<span class="o">%</span>&#xa0;<span class="mi">2</span>&#xa0;<span class="k">else</span>&#xa0;<span class="n">p</span><span class="p">)</span>&#xa0;<span class="k">for</span>&#xa0;<span class="n">i</span><span class="p">,</span>&#xa0;<span class="n">p</span>&#xa0;<span class="ow">in</span>&#xa0;<span class="nb">enumerate</span><span class="p">(</span><span class="n">parts</span><span class="p">)]</span>
+<br />&#xa0;&#xa0;&#xa0;&#xa0;<span class="k">return</span>&#xa0;<span class="p">(</span><span class="n">split_key</span><span class="p">,</span>&#xa0;<span class="n">s</span><span class="p">)</span>
+<br />
+<br /><span class="k">def</span><span class="w">&#xa0;</span><span class="nf">human_sorted</span><span class="p">(</span><span class="n">strings</span><span class="p">:</span>&#xa0;<span class="n">Iterable</span><span class="p">[</span><span class="nb">str</span><span class="p">])</span>&#xa0;<span class="o">-&gt;</span>&#xa0;<span class="nb">list</span><span class="p">[</span><span class="nb">str</span><span class="p">]:</span>
+<br /><span class="w">&#xa0;&#xa0;&#xa0;&#xa0;</span><span class="sd">"""Sort&#xa0;the&#xa0;given&#xa0;iterable&#xa0;of&#xa0;strings&#xa0;the&#xa0;way&#xa0;that&#xa0;humans&#xa0;expect.</span>
+<br />
+<br /><span class="sd">&#xa0;&#xa0;&#xa0;&#xa0;Numeric&#xa0;components&#xa0;in&#xa0;the&#xa0;strings&#xa0;are&#xa0;sorted&#xa0;as&#xa0;numbers.</span>
+<br />
+<br /><span class="sd">&#xa0;&#xa0;&#xa0;&#xa0;Returns&#xa0;the&#xa0;sorted&#xa0;list.</span>
+<br />
+<br /><span class="sd">&#xa0;&#xa0;&#xa0;&#xa0;"""</span>
+<br />&#xa0;&#xa0;&#xa0;&#xa0;<span class="k">return</span>&#xa0;<span class="nb">sorted</span><span class="p">(</span><span class="n">strings</span><span class="p">,</span>&#xa0;<span class="n">key</span><span class="o">=</span><span class="n">_human_key</span><span class="p">)</span>
+<br /></pre></div>
+</blockquote><p>Another of his suggestions was to use a different <code>int()</code> substitute. We
+don&#8217;t need actual integers in the key, just something that will sort the same
+way as integers.  His idea was to turn digit runs into a tuple of (length,
+value) with no conversion at all!</p><blockquote class="code"><div class="source"><pre class="python"><span class="n">split_key</span>&#xa0;<span class="o">=</span>&#xa0;<span class="p">[</span>
+<br />&#xa0;&#xa0;&#xa0;&#xa0;<span class="p">(</span>
+<br />&#xa0;&#xa0;&#xa0;&#xa0;&#xa0;&#xa0;&#xa0;&#xa0;<span class="p">(</span><span class="nb">len</span><span class="p">(</span><span class="n">p2</span>&#xa0;<span class="o">:=</span>&#xa0;<span class="n">p</span><span class="o">.</span><span class="n">lstrip</span><span class="p">(</span><span class="s2">"0"</span><span class="p">)),</span>&#xa0;<span class="n">p2</span><span class="p">)</span>
+<br />&#xa0;&#xa0;&#xa0;&#xa0;&#xa0;&#xa0;&#xa0;&#xa0;<span class="k">if</span>&#xa0;<span class="n">i</span>&#xa0;<span class="o">%</span>&#xa0;<span class="mi">2</span>&#xa0;<span class="k">else</span>&#xa0;<span class="n">p</span>
+<br />&#xa0;&#xa0;&#xa0;&#xa0;<span class="p">)</span>
+<br />&#xa0;&#xa0;&#xa0;&#xa0;<span class="k">for</span>&#xa0;<span class="n">i</span><span class="p">,</span>&#xa0;<span class="n">p</span>&#xa0;<span class="ow">in</span>&#xa0;<span class="nb">enumerate</span><span class="p">(</span><span class="n">parts</span><span class="p">)</span>
+<br /><span class="p">]</span>
+<br /></pre></div>
+</blockquote><p>I haven&#8217;t done timings of any of these solutions. This last solution avoids
+the quadratic time of integer conversion, but would likely be slower for the
+real-world data we find in file names.</p>
+          </p>
+        </div>
+
+        <!-- Footer Section -->
+        <div class="mt-auto bg-base-200 p-4 rounded-b-2xl">
+          <div class="text-sm text-base-content/70 mb-2">
+            Posted on November 25, 2026 12:46 PM UTC by
+            <a href="http://nedbatchelder.com/blog/planetpython.xml" class="link link-hover text-primary"
+              >Ned Batchelder</a
+            >
+          </div>
+          <a
+            href="https://nedbatchelder.com/blog/202611/human_sorting_hardened"
+            class="btn btn-secondary btn-sm w-full hover:btn-accent transition-colors duration-300"
+          >
+            Read More
+          </a>
+        </div>
+      </div>
+    </div>
+    
+    <div
+      class="card bg-base-100 shadow-xl hover:shadow-2xl transition-shadow duration-300 flex flex-col h-[450px] overflow-hidden"
+    >
+      <div class="card-body p-0 flex flex-col h-full">
+        <!-- Title Section -->
+        <div class="bg-primary text-primary-content p-4 rounded-t-2xl">
+          
+          <h2 class="card-title text-xl font-bold text-white">
+            <a href="https://realpython.com/quizzes/no-ai-slop-manifesto/" class="hover:underline"
+              >Quiz: The No AI Slop Manifesto: A Pledge to Own What Agents Ship</a
+            >
+          </h2>
+          
+        </div>
+
+        <!-- Content Section -->
+        <div class="p-4 flex-grow overflow-hidden">
+          <p class="text-base-content">
+            Check what you know about the No AI Slop Manifesto, from how it defines slop to owning AI code and what critics dispute.
+          </p>
+        </div>
+
+        <!-- Footer Section -->
+        <div class="mt-auto bg-base-200 p-4 rounded-b-2xl">
+          <div class="text-sm text-base-content/70 mb-2">
+            Posted on November 25, 2026 12:00 PM UTC by
+            <a href="https://realpython.com/atom.xml" class="link link-hover text-primary"
+              >Real Python</a
+            >
+          </div>
+          <a
+            href="https://realpython.com/quizzes/no-ai-slop-manifesto/"
+            class="btn btn-secondary btn-sm w-full hover:btn-accent transition-colors duration-300"
+          >
+            Read More
+          </a>
+        </div>
+      </div>
+    </div>
+    
+    <div
+      class="card bg-base-100 shadow-xl hover:shadow-2xl transition-shadow duration-300 flex flex-col h-[450px] overflow-hidden"
+    >
+      <div class="card-body p-0 flex flex-col h-full">
+        <!-- Title Section -->
+        <div class="bg-primary text-primary-content p-4 rounded-t-2xl">
+          
+          <h2 class="card-title text-xl font-bold text-white">
+            <a href="https://realpython.com/quizzes/llm-evaluation/" class="hover:underline"
+              >Quiz: LLM Evaluation in Python: Build an Eval Harness From Scratch</a
+            >
+          </h2>
+          
+        </div>
+
+        <!-- Content Section -->
+        <div class="p-4 flex-grow overflow-hidden">
+          <p class="text-base-content">
+            Test your understanding of LLM evaluation in Python, from rubrics and code checks to LLM judges, calibration, and release gates.
+          </p>
+        </div>
+
+        <!-- Footer Section -->
+        <div class="mt-auto bg-base-200 p-4 rounded-b-2xl">
+          <div class="text-sm text-base-content/70 mb-2">
+            Posted on November 25, 2026 12:00 PM UTC by
+            <a href="https://realpython.com/atom.xml" class="link link-hover text-primary"
+              >Real Python</a
+            >
+          </div>
+          <a
+            href="https://realpython.com/quizzes/llm-evaluation/"
+            class="btn btn-secondary btn-sm w-full hover:btn-accent transition-colors duration-300"
+          >
+            Read More
+          </a>
+        </div>
+      </div>
+    </div>
+    
+    <div
+      class="card bg-base-100 shadow-xl hover:shadow-2xl transition-shadow duration-300 flex flex-col h-[450px] overflow-hidden"
+    >
+      <div class="card-body p-0 flex flex-col h-full">
+        <!-- Title Section -->
+        <div class="bg-primary text-primary-content p-4 rounded-t-2xl">
+          
+          <h2 class="card-title text-xl font-bold text-white">
+            <a href="https://pythonbytes.fm/episodes/show/506/raft-rust-and-release-day" class="hover:underline"
+              >#506 Raft, Rust, and release day</a
+            >
+          </h2>
+          
+        </div>
+
+        <!-- Content Section -->
+        <div class="p-4 flex-grow overflow-hidden">
+          <p class="text-base-content">
+            <strong>Topics covered in this episode:</strong><br />
+
+<ul>
+	<li><strong><a href="https://pyfound.blogspot.com/2026/11/de-fanging-dangerous-triggers-in-github.html?featured_on=pythonbytes">De-fanging dangerous triggers in GitHub Actions across an organization</a></strong></li>
+<li><strong><a href="https://rqlite.io/?featured_on=pythonbytes">RQlite - The fault-tolerant relational database built on SQLite.</a></strong></li>
+<li><strong><a href="https://mkennedy.codes/docs/diskcache-oxide/user-guide/django.html?featured_on=pythonbytes">diskcache-oxide now supports Django</a></strong></li>
+<li><strong>Muru: an AI-assisted Rust server for Python apps from mod_wsgi's creator</strong></li>
+<li><strong>Extras</strong></li>
+<li><strong>Joke</strong></li>
+
+</ul><a href="https://www.youtube.com/watch?v=8PUItSzSkBo" style="font-weight: bold;">Watch on YouTube</a><br />
+
+<p><strong>About the show</strong></p>
+
+<p>Sponsored by <a href="https://pythonbytes.fm/longlink">LongLink</a>: Open-source platform for building and running custom business applications with Python and FastAPI</p>
+
+<p><strong>Connect with the hosts</strong></p>
+
+<ul>
+<li>Michael: <a href="https://fosstodon.org/@mkennedy">Mastodon</a> / <a href="https://bsky.app/profile/mkennedy.codes?featured_on=pythonbytes">BlueSky</a> / <a href="https://x.com/mkennedy?featured_on=pythonbytes">X</a> / <a href="https://www.linkedin.com/in/mkennedy/?featured_on=pythonbytes">LinkedIn</a></li>
+<li>Calvin: <a href="https://sixfeetup.social/@calvin?featured_on=pythonbytes">Mastodon</a> / <a href="https://bsky.app/profile/calvinhp.com?featured_on=pythonbytes">BlueSky</a> / <a href="https://x.com/calvinhp?featured_on=pythonbytes">X</a> / <a href="https://www.linkedin.com/in/calvinhp/?featured_on=pythonbytes">LinkedIn</a></li>
+<li>Show: <a href="https://fosstodon.org/@pythonbytes">Mastodon</a> / <a href="https://bsky.app/profile/pythonbytes.fm">BlueSky</a> / <a href="https://x.com/PythonBytes?featured_on=pythonbytes">X</a></li>
+</ul>
+
+<p>Join us on YouTube at <a href="https://pythonbytes.fm/stream/live"><strong>pythonbytes.fm/live</strong></a> to be part of the audience. Usually <strong>Tuesday at 7am PT</strong>. Older video versions available there too.</p>
+
+<p>Finally, if you want an artisanal, hand-crafted digest of every week of the show notes in email form? Add your name and email to <a href="https://pythonbytes.fm/friends-of-the-show">our friends of the show list</a>, we'll never share it.</p>
+
+<p><strong>Calvin #1: <a href="https://pyfound.blogspot.com/2026/11/de-fanging-dangerous-triggers-in-github.html?featured_on=pythonbytes">De-fanging dangerous triggers in GitHub Actions across an organization</a></strong></p>
+
+<ul>
+<li>GitHub will block <code>pull_request_target</code> by default in public repos starting Dec 2, 2026. GitHub announced this in its changelog on Nov 2; it isn't in effect yet. That default stops applying once you set your own event policy.</li>
+<li>Two triggers are the main danger. <code>pull_request_target</code> and <code>issue_comment</code> both run with a token that can write to the repo and with the repo's secrets. The classic "pwn request" is a workflow that checks out a stranger's PR code and runs it.</li>
+<li>It's not theoretical. Ultralytics (Dec 2024), LiteLLM and Telnyx via Trivy (Mar 2026), and elementary-data (Apr 2026), where a single crafted PR comment led to a malicious release on PyPI.</li>
+<li>To get started, the first step is an Actions event policy. On GitHub Team or Enterprise, one org-wide policy allows only the triggers you expect: <code>pull_request</code>, <code>push</code>, <code>release</code>, <code>repository_dispatch</code>, <code>schedule</code>, <code>workflow_dispatch</code>, <code>workflow_run</code>.</li>
+<li>Start in Evaluate mode. It blocks nothing and logs what would have been blocked under "Policy insights". Leave it on long enough to cover a release and your least frequent scheduled job.</li>
+<li>Free plans have to do it repo by repo. You apply the same policy through gh api /repos/$repo/actions/policies. New repos have no policy until someone adds one.</li>
+<li>Find what you have: <code>gh search code pull_request_target path:.github/workflows --owner YOUR-ORG</code>, also search for <code>issue_comment</code> and then <code>zizmor</code> to check each repo's workflows.</li>
+<li>PSF status: the policy is set up for the pypi org. In the python org, Seth Larson is still migrating the last few repos before turning it on. The post's intro says all three orgs are done; I'm going by the body, which is more specific.</li>
+</ul>
+
+<p><strong>Michael #2: <a href="https://rqlite.io/?featured_on=pythonbytes">RQlite - The fault-tolerant relational database built on SQLite.</a></strong></p>
+
+<p>rqlite is a self-hosted distributed relational database built on SQLite and the Raft consensus protocol. It puts SQLite behind an HTTP API and replicates data across machines. For Python developers, the appeal is familiar SQL and lightweight deployment, with a database that can survive a server failure.</p>
+
+<ul>
+<li>Keep SQLite's SQL, add high availability. A three-node cluster can survive one node failing, provided the remaining nodes can communicate.</li>
+<li>Python applications send SQL and parameters over HTTP as JSON. Integrations include pyrqlite and sqlalchemy-rqlite; check client capabilities before migrating existing code.</li>
+<li>Deployment is a single binary per node, with Docker and Kubernetes options. Features include full-text search, JSON support, SQLite extensions, change data capture, and automated cloud backups.</li>
+<li>Replication does not scale writes. Every write goes through the leader and Raft log, adding network and disk overhead compared with standalone SQLite.</li>
+<li>Transactions must fit within one HTTP request. You can execute a batch atomically, but cannot hold a transaction open across requests. Explicit BEGIN/COMMIT/ROLLBACK control is unsupported.</li>
+<li>Read consistency is configurable: default Weak normally reads from the leader; Linearizable adds quorum checks; None permits potentially stale local reads. Stronger guarantees cost coordination.</li>
+<li>Discussion angle: when does SQLite need clustering rather than just backups? Proposed demo: write from Python, stop the leader, then show the surviving cluster accepting requests after election.</li>
+</ul>
+
+<p>SPONSOR SEGMENT: LongLink</p>
+
+<p><strong>Michael #3: <a href="https://mkennedy.codes/docs/diskcache-oxide/user-guide/django.html?featured_on=pythonbytes">diskcache-oxide now supports Django</a></strong></p>
+
+<p>diskcache-oxide plugs into Django’s existing cache framework for page caching, template fragments, low-level cache calls and sessions. Worker processes on the same machine share one cache on disk, with atomic counters across processes. The appeal is keeping Django’s familiar caching API without running Redis or Memcached.</p>
+
+<ul>
+<li>Setup uses the package’s <code>django</code> extra, <code>diskcache_oxide.DjangoCache</code> as the backend, and an absolute directory for <code>LOCATION</code>. Existing Django cache calls stay the same; optional sharding spreads contention across multiple cache files.</li>
+<li>Keep disposable pages separate from session state. The recommended configuration uses two aliases and directories: page-cache failures become misses or dropped writes, while session writes raise on failure and sessions are not evicted for size. The backend rejects session configurations that silently drop writes.</li>
+<li>The companion <a href="https://mkennedy.codes/docs/diskcache-oxide/example-apps/django.html?featured_on=pythonbytes">Django example</a> runs four Gunicorn workers and demonstrates cached views, template fragments, sessions and a shared visit counter. Response headers identify which worker answered, and multiprocess tests check concurrent increments, sessions across workers and caches opened before forking.</li>
+<li>This shares a cache across processes on one machine, not across a fleet. Django’s <code>get_or_set()</code> can still compute twice when workers miss together. A cached view that reads sessions also needs <code>vary_on_cookie</code> to avoid serving one visitor’s personalized response to everyone.</li>
+</ul>
+
+<p><strong>Calvin #4: Muru: an AI-assisted Rust server for Python apps from mod_wsgi's creator</strong></p>
+
+<p><a href="https://simonwillison.net/2026/Nov/21/muru/?featured_on=pythonbytes">Simon Willison's post</a> (repo: <a href="https://github.com/muruhq/muru?featured_on=pythonbytes">muruhq/muru</a> · author's series: <a href="https://grahamdumpleton.me/posts/2026/11/twenty-years-of-mod-wsgi/?featured_on=pythonbytes">Twenty years of mod_wsgi</a>)</p>
+
+<ul>
+<li>What it is: Muru is Graham Dumpleton's successor to mod_wsgi, 20 years after he started writing mod_wsgi in December 2006. It's not an Apache module and not another server you put behind nginx. He means it to handle running a Python web app from your laptop through to production.</li>
+<li>The parts: muructl is a single Rust binary that handles HTTP/1.1, HTTP/2, TLS, static files and compression, and never runs Python. A Python host process imports your app once and forks workers from it. A controller decides what runs and is never on a request's path.</li>
+<li>It hosts more than WSGI: ASGI and gRPC too, all in one app. Requests can be handed from WSGI to ASGI, so an existing WSGI app can add websockets without a rewrite. Flask and Django run unmodified, e.g. muructl run mysite.wsgi:application.</li>
+<li>Every deploy is a new release: a release starts next to the old one and traffic moves only once it's ready. If the new code won't even import, the old release just keeps serving. Even dev-mode auto-reload works this way, and the same mechanism gives you blue/green, canaries and rollback.</li>
+<li>It understands Python apps: the access log splits waiting time (queue=, every thread was busy) from your code's time (app=), so you can tell "add capacity" from "fix slow code". Each scaling policy can scale workers to zero and optionally stop the host process too.</li>
+<li>Fun tie-in with the lazy-imports story: his "when lazy imports help" post argues that PEP 810 lazy imports can hurt a pre-forking web server. Deferred modules load separately in each worker, so they aren't shared through copy-on-write memory. Muru measures import costs per app instead of guessing.</li>
+<li>Status: alpha, pre-releases only. Install with uv tool install muructl. It runs on Linux and macOS with CPython 3.11+, including free-threaded builds, and is Apache-2.0 licensed.</li>
+<li>The AI angle: Dumpleton says most of the code was written by AI, while he handles design, review and steering. It's about a month old, and he's in the Claude for Open Source Program. He doesn't accept patches: "don't send me a patch, just describe the problem." Quote: "deciding what isn't good enough yet is still down to me, and twenty years of getting things wrong with mod_wsgi turns out to be useful for that."</li>
+</ul>
+
+<p><strong>Extras</strong></p>
+
+<p>Michael:</p>
+
+<ul>
+<li><a href="https://training.talkpython.fm/courses/all?featured_on=pythonbytes">Black Friday is on at Talk Python Training</a></li>
+<li><a href="https://github.com/python/cpython/issues/162227?featured_on=pythonbytes">My first CPython issue</a></li>
+<li><a href="https://us.pycon.org/2027/?featured_on=pythonbytes">PyCon US 2027 call for proposals is open</a></li>
+<li><a href="https://www.wiz.io/blog/nginx-http2-rce-vulnerabilities?featured_on=pythonbytes">nginx2root - patch your nginx now</a>
+<ul>
+<li>Credit <strong>Jake Howard</strong></li>
+<li>F5 shipped nginx 1.31.9 (mainline) and 1.30.7 (stable) on November 18, 2026. They fix five memory-corruption bugs that Xint named nginx2root. Each one is a path to unauthenticated remote code execution. If nginx fronts your Python apps, check your version today.
+<ul>
+<li>The big one is CVE-2026-123007, an integer underflow in HTTP/2 flow control. It has been in every release since HTTP/2 landed in 1.9.5 in 2015, and a reachable TLS port with HTTP/2 on is enough.</li>
+<li>Exposure is huge. Xint counted 11.94 million nginx hosts on Shodan that report a version, and 98.9% were in the affected range.</li>
+<li>The fix is to upgrade. Setting http2 off; is a stopgap that blocks only two of the five. The other three hit the DNS resolver, HTTP/3, and the mail proxy.</li>
+<li>Docker does not save you. Xint chained the nginx bug with an unpatched Linux kernel SCTP flaw to go from the nginx worker in a container to root on the host. Block the sctp kernel module if you don't use it.</li>
+<li>AI found most of it. Four of the five came from Xint's autonomous scanner with no human steering, and Wiz found the HTTP/2 pair with its AI code scanning harness. Xint and Wiz are withholding their exploits and no attacks in the wild are reported, but some outlets say a public PoC hit GitHub the same day.</li>
+</ul></li>
+</ul></li>
+</ul>
+
+<p><strong>Joke:</strong> <a href="https://x.com/datachaz/status/2123699622720028878?s=46&amp;featured_on=pythonbytes">What they think grid</a></p>
+          </p>
+        </div>
+
+        <!-- Footer Section -->
+        <div class="mt-auto bg-base-200 p-4 rounded-b-2xl">
+          <div class="text-sm text-base-content/70 mb-2">
+            Posted on November 25, 2026 06:28 AM UTC by
+            <a href="https://pythonbytes.fm/episodes/rss" class="link link-hover text-primary"
+              >Python Bytes</a
+            >
+          </div>
+          <a
+            href="https://pythonbytes.fm/episodes/show/506/raft-rust-and-release-day"
+            class="btn btn-secondary btn-sm w-full hover:btn-accent transition-colors duration-300"
+          >
+            Read More
+          </a>
+        </div>
+      </div>
+    </div>
+    
+    <div
+      class="card bg-base-100 shadow-xl hover:shadow-2xl transition-shadow duration-300 flex flex-col h-[450px] overflow-hidden"
+    >
+      <div class="card-body p-0 flex flex-col h-full">
+        <!-- Title Section -->
+        <div class="bg-primary text-primary-content p-4 rounded-t-2xl">
+          
+          <h2 class="card-title text-xl font-bold text-white">
             <a href="https://lucumr.pocoo.org/2026/11/25/poisoning/" class="hover:underline"
               >Abolish Lock Poisoning</a
             >
@@ -487,46 +873,6 @@ Just decide before the sale ends on Monday November 30.</p>
         <div class="bg-primary text-primary-content p-4 rounded-t-2xl">
           
           <h2 class="card-title text-xl font-bold text-white">
-            <a href="https://realpython.com/python-conditional-statements/" class="hover:underline"
-              >Conditional Statements in Python</a
-            >
-          </h2>
-          
-        </div>
-
-        <!-- Content Section -->
-        <div class="p-4 flex-grow overflow-hidden">
-          <p class="text-base-content">
-            Master Python conditional statements: write if, elif, and else blocks, and build the complex decision-making logic your programs need.
-          </p>
-        </div>
-
-        <!-- Footer Section -->
-        <div class="mt-auto bg-base-200 p-4 rounded-b-2xl">
-          <div class="text-sm text-base-content/70 mb-2">
-            Posted on November 24, 2026 02:00 PM UTC by
-            <a href="https://realpython.com/atom.xml" class="link link-hover text-primary"
-              >Real Python</a
-            >
-          </div>
-          <a
-            href="https://realpython.com/python-conditional-statements/"
-            class="btn btn-secondary btn-sm w-full hover:btn-accent transition-colors duration-300"
-          >
-            Read More
-          </a>
-        </div>
-      </div>
-    </div>
-    
-    <div
-      class="card bg-base-100 shadow-xl hover:shadow-2xl transition-shadow duration-300 flex flex-col h-[450px] overflow-hidden"
-    >
-      <div class="card-body p-0 flex flex-col h-full">
-        <!-- Title Section -->
-        <div class="bg-primary text-primary-content p-4 rounded-t-2xl">
-          
-          <h2 class="card-title text-xl font-bold text-white">
             <a href="https://realpython.com/k-means-clustering-python/" class="hover:underline"
               >K-Means Clustering in Python: A Practical Guide</a
             >
@@ -551,6 +897,46 @@ Just decide before the sale ends on Monday November 30.</p>
           </div>
           <a
             href="https://realpython.com/k-means-clustering-python/"
+            class="btn btn-secondary btn-sm w-full hover:btn-accent transition-colors duration-300"
+          >
+            Read More
+          </a>
+        </div>
+      </div>
+    </div>
+    
+    <div
+      class="card bg-base-100 shadow-xl hover:shadow-2xl transition-shadow duration-300 flex flex-col h-[450px] overflow-hidden"
+    >
+      <div class="card-body p-0 flex flex-col h-full">
+        <!-- Title Section -->
+        <div class="bg-primary text-primary-content p-4 rounded-t-2xl">
+          
+          <h2 class="card-title text-xl font-bold text-white">
+            <a href="https://realpython.com/python-conditional-statements/" class="hover:underline"
+              >Conditional Statements in Python</a
+            >
+          </h2>
+          
+        </div>
+
+        <!-- Content Section -->
+        <div class="p-4 flex-grow overflow-hidden">
+          <p class="text-base-content">
+            Master Python conditional statements: write if, elif, and else blocks, and build the complex decision-making logic your programs need.
+          </p>
+        </div>
+
+        <!-- Footer Section -->
+        <div class="mt-auto bg-base-200 p-4 rounded-b-2xl">
+          <div class="text-sm text-base-content/70 mb-2">
+            Posted on November 24, 2026 02:00 PM UTC by
+            <a href="https://realpython.com/atom.xml" class="link link-hover text-primary"
+              >Real Python</a
+            >
+          </div>
+          <a
+            href="https://realpython.com/python-conditional-statements/"
             class="btn btn-secondary btn-sm w-full hover:btn-accent transition-colors duration-300"
           >
             Read More
@@ -607,46 +993,6 @@ Just decide before the sale ends on Monday November 30.</p>
         <div class="bg-primary text-primary-content p-4 rounded-t-2xl">
           
           <h2 class="card-title text-xl font-bold text-white">
-            <a href="https://realpython.com/quizzes/python-conditional-statements/" class="hover:underline"
-              >Quiz: Python Conditional Statements</a
-            >
-          </h2>
-          
-        </div>
-
-        <!-- Content Section -->
-        <div class="p-4 flex-grow overflow-hidden">
-          <p class="text-base-content">
-            Test your understanding of Python conditional statements. You'll practice using if, elif, and else to control the flow of your programs.
-          </p>
-        </div>
-
-        <!-- Footer Section -->
-        <div class="mt-auto bg-base-200 p-4 rounded-b-2xl">
-          <div class="text-sm text-base-content/70 mb-2">
-            Posted on November 24, 2026 12:00 PM UTC by
-            <a href="https://realpython.com/atom.xml" class="link link-hover text-primary"
-              >Real Python</a
-            >
-          </div>
-          <a
-            href="https://realpython.com/quizzes/python-conditional-statements/"
-            class="btn btn-secondary btn-sm w-full hover:btn-accent transition-colors duration-300"
-          >
-            Read More
-          </a>
-        </div>
-      </div>
-    </div>
-    
-    <div
-      class="card bg-base-100 shadow-xl hover:shadow-2xl transition-shadow duration-300 flex flex-col h-[450px] overflow-hidden"
-    >
-      <div class="card-body p-0 flex flex-col h-full">
-        <!-- Title Section -->
-        <div class="bg-primary text-primary-content p-4 rounded-t-2xl">
-          
-          <h2 class="card-title text-xl font-bold text-white">
             <a href="https://realpython.com/quizzes/plotting-declarative-charts-with-altair/" class="hover:underline"
               >Quiz: Plotting Declarative Charts With Altair</a
             >
@@ -671,6 +1017,46 @@ Just decide before the sale ends on Monday November 30.</p>
           </div>
           <a
             href="https://realpython.com/quizzes/plotting-declarative-charts-with-altair/"
+            class="btn btn-secondary btn-sm w-full hover:btn-accent transition-colors duration-300"
+          >
+            Read More
+          </a>
+        </div>
+      </div>
+    </div>
+    
+    <div
+      class="card bg-base-100 shadow-xl hover:shadow-2xl transition-shadow duration-300 flex flex-col h-[450px] overflow-hidden"
+    >
+      <div class="card-body p-0 flex flex-col h-full">
+        <!-- Title Section -->
+        <div class="bg-primary text-primary-content p-4 rounded-t-2xl">
+          
+          <h2 class="card-title text-xl font-bold text-white">
+            <a href="https://realpython.com/quizzes/python-conditional-statements/" class="hover:underline"
+              >Quiz: Python Conditional Statements</a
+            >
+          </h2>
+          
+        </div>
+
+        <!-- Content Section -->
+        <div class="p-4 flex-grow overflow-hidden">
+          <p class="text-base-content">
+            Test your understanding of Python conditional statements. You'll practice using if, elif, and else to control the flow of your programs.
+          </p>
+        </div>
+
+        <!-- Footer Section -->
+        <div class="mt-auto bg-base-200 p-4 rounded-b-2xl">
+          <div class="text-sm text-base-content/70 mb-2">
+            Posted on November 24, 2026 12:00 PM UTC by
+            <a href="https://realpython.com/atom.xml" class="link link-hover text-primary"
+              >Real Python</a
+            >
+          </div>
+          <a
+            href="https://realpython.com/quizzes/python-conditional-statements/"
             class="btn btn-secondary btn-sm w-full hover:btn-accent transition-colors duration-300"
           >
             Read More
@@ -906,6 +1292,46 @@ themes.</p>
         <div class="bg-primary text-primary-content p-4 rounded-t-2xl">
           
           <h2 class="card-title text-xl font-bold text-white">
+            <a href="https://www.paulox.net/2026/11/23/my-django-on-the-med-2026/" class="hover:underline"
+              >My Django on the Med 2026 🏖️</a
+            >
+          </h2>
+          
+        </div>
+
+        <!-- Content Section -->
+        <div class="p-4 flex-grow overflow-hidden">
+          <p class="text-base-content">
+            <p>From 23 to 25 September 2026, I hosted the second edition of Django on the Med in Pescara. This is what it meant to welcome the Django community to my hometown and find time to take part in the sprints&nbsp;myself.</p>
+          </p>
+        </div>
+
+        <!-- Footer Section -->
+        <div class="mt-auto bg-base-200 p-4 rounded-b-2xl">
+          <div class="text-sm text-base-content/70 mb-2">
+            Posted on November 23, 2026 03:57 PM UTC by
+            <a href="https://www.paulox.net/feed/python.xml" class="link link-hover text-primary"
+              >Paolo Melchiorre</a
+            >
+          </div>
+          <a
+            href="https://www.paulox.net/2026/11/23/my-django-on-the-med-2026/"
+            class="btn btn-secondary btn-sm w-full hover:btn-accent transition-colors duration-300"
+          >
+            Read More
+          </a>
+        </div>
+      </div>
+    </div>
+    
+    <div
+      class="card bg-base-100 shadow-xl hover:shadow-2xl transition-shadow duration-300 flex flex-col h-[450px] overflow-hidden"
+    >
+      <div class="card-body p-0 flex flex-col h-full">
+        <!-- Title Section -->
+        <div class="bg-primary text-primary-content p-4 rounded-t-2xl">
+          
+          <h2 class="card-title text-xl font-bold text-white">
             <a href="https://realpython.com/langchain-tutorial/" class="hover:underline"
               >LangChain Tutorial: From Prompts to RAG and AI Agents</a
             >
@@ -1026,46 +1452,6 @@ themes.</p>
         <div class="bg-primary text-primary-content p-4 rounded-t-2xl">
           
           <h2 class="card-title text-xl font-bold text-white">
-            <a href="https://realpython.com/top-python-game-engines/" class="hover:underline"
-              >Top Python Game Engines</a
-            >
-          </h2>
-          
-        </div>
-
-        <!-- Content Section -->
-        <div class="p-4 flex-grow overflow-hidden">
-          <p class="text-base-content">
-            Explore the top Python game engines, code a basic example and a full game in each, and learn the strengths and weaknesses of every engine.
-          </p>
-        </div>
-
-        <!-- Footer Section -->
-        <div class="mt-auto bg-base-200 p-4 rounded-b-2xl">
-          <div class="text-sm text-base-content/70 mb-2">
-            Posted on November 22, 2026 02:00 PM UTC by
-            <a href="https://realpython.com/atom.xml" class="link link-hover text-primary"
-              >Real Python</a
-            >
-          </div>
-          <a
-            href="https://realpython.com/top-python-game-engines/"
-            class="btn btn-secondary btn-sm w-full hover:btn-accent transition-colors duration-300"
-          >
-            Read More
-          </a>
-        </div>
-      </div>
-    </div>
-    
-    <div
-      class="card bg-base-100 shadow-xl hover:shadow-2xl transition-shadow duration-300 flex flex-col h-[450px] overflow-hidden"
-    >
-      <div class="card-body p-0 flex flex-col h-full">
-        <!-- Title Section -->
-        <div class="bg-primary text-primary-content p-4 rounded-t-2xl">
-          
-          <h2 class="card-title text-xl font-bold text-white">
             <a href="https://realpython.com/ai-benchmark-daisyrose-27b/" class="hover:underline"
               >DaisyRose 27B Draws a Python Reading a Book</a
             >
@@ -1090,6 +1476,46 @@ themes.</p>
           </div>
           <a
             href="https://realpython.com/ai-benchmark-daisyrose-27b/"
+            class="btn btn-secondary btn-sm w-full hover:btn-accent transition-colors duration-300"
+          >
+            Read More
+          </a>
+        </div>
+      </div>
+    </div>
+    
+    <div
+      class="card bg-base-100 shadow-xl hover:shadow-2xl transition-shadow duration-300 flex flex-col h-[450px] overflow-hidden"
+    >
+      <div class="card-body p-0 flex flex-col h-full">
+        <!-- Title Section -->
+        <div class="bg-primary text-primary-content p-4 rounded-t-2xl">
+          
+          <h2 class="card-title text-xl font-bold text-white">
+            <a href="https://realpython.com/top-python-game-engines/" class="hover:underline"
+              >Top Python Game Engines</a
+            >
+          </h2>
+          
+        </div>
+
+        <!-- Content Section -->
+        <div class="p-4 flex-grow overflow-hidden">
+          <p class="text-base-content">
+            Explore the top Python game engines, code a basic example and a full game in each, and learn the strengths and weaknesses of every engine.
+          </p>
+        </div>
+
+        <!-- Footer Section -->
+        <div class="mt-auto bg-base-200 p-4 rounded-b-2xl">
+          <div class="text-sm text-base-content/70 mb-2">
+            Posted on November 22, 2026 02:00 PM UTC by
+            <a href="https://realpython.com/atom.xml" class="link link-hover text-primary"
+              >Real Python</a
+            >
+          </div>
+          <a
+            href="https://realpython.com/top-python-game-engines/"
             class="btn btn-secondary btn-sm w-full hover:btn-accent transition-colors duration-300"
           >
             Read More
@@ -1245,46 +1671,6 @@ After November 30, lifetime access goes away.</p>
         <div class="bg-primary text-primary-content p-4 rounded-t-2xl">
           
           <h2 class="card-title text-xl font-bold text-white">
-            <a href="https://realpython.com/ai-benchmark-inkling-2-mini/" class="hover:underline"
-              >Inkling 2 Mini Draws a Python Reading a Book</a
-            >
-          </h2>
-          
-        </div>
-
-        <!-- Content Section -->
-        <div class="p-4 flex-grow overflow-hidden">
-          <p class="text-base-content">
-            Explore Inkling 2 Mini's Python code, turtle drawing, and responses to small tasks that check modern syntax, release knowledge, focused edits, and made-up functions.
-          </p>
-        </div>
-
-        <!-- Footer Section -->
-        <div class="mt-auto bg-base-200 p-4 rounded-b-2xl">
-          <div class="text-sm text-base-content/70 mb-2">
-            Posted on November 21, 2026 02:00 PM UTC by
-            <a href="https://realpython.com/atom.xml" class="link link-hover text-primary"
-              >Real Python</a
-            >
-          </div>
-          <a
-            href="https://realpython.com/ai-benchmark-inkling-2-mini/"
-            class="btn btn-secondary btn-sm w-full hover:btn-accent transition-colors duration-300"
-          >
-            Read More
-          </a>
-        </div>
-      </div>
-    </div>
-    
-    <div
-      class="card bg-base-100 shadow-xl hover:shadow-2xl transition-shadow duration-300 flex flex-col h-[450px] overflow-hidden"
-    >
-      <div class="card-body p-0 flex flex-col h-full">
-        <!-- Title Section -->
-        <div class="bg-primary text-primary-content p-4 rounded-t-2xl">
-          
-          <h2 class="card-title text-xl font-bold text-white">
             <a href="https://sethmlarson.dev/github-security-advisory-permissions-sustainability?utm_campaign=rss" class="hover:underline"
               >GitHub’s new “Security Advisory Permissions” feature is a massive win for OSS security sustainability</a
             >
@@ -1361,257 +1747,6 @@ the first step of many towards open source security work not being special.</p>
       </div>
     </div>
     
-    <div
-      class="card bg-base-100 shadow-xl hover:shadow-2xl transition-shadow duration-300 flex flex-col h-[450px] overflow-hidden"
-    >
-      <div class="card-body p-0 flex flex-col h-full">
-        <!-- Title Section -->
-        <div class="bg-primary text-primary-content p-4 rounded-t-2xl">
-          
-          <h2 class="card-title text-xl font-bold text-white">
-            <a href="https://www.djangoproject.com/weblog/2026/nov/20/dsf-member-of-the-month-johannes-maron/" class="hover:underline"
-              >DSF member of the month - Johannes Maron</a
-            >
-          </h2>
-          
-        </div>
-
-        <!-- Content Section -->
-        <div class="p-4 flex-grow overflow-hidden">
-          <p class="text-base-content">
-            <p>For November 2026, we welcome Johannes Maron as our DSF member of the month! ⭐</p>
-<p><img alt="Bearded man in a bright orange beanie and a navy puffer vest over a beige knit sweater, laughing as he holds a small black pug puppy up against his chest. Red and orange autumn leaves are blurred in the background." src="https://media.djangoproject.com/blog/images/2026/11/joe-profile_NFe2D1U.jpg" /></p>
-<p>Johannes has long been part of the Django community. He is a frequent contributor including project such as django-hijack which has more than 1.7K stars! He is part of the Django Review and Triage team. He is a DSF member since September 2025.</p>
-<p>You can learn more about Johannes by visiting <a href="https://codingjoe.dev/">Johannes' website</a> and <a href="https://github.com/codingjoe">his GitHub Profile</a>.</p>
-<p>Let’s spend some time getting to know Johannes better!</p>
-<h2 id="s-can-you-tell-us-a-little-about-yourself-hobbies-education-etc">Can you tell us a little about yourself? (hobbies, education, etc)</h2>
-<p>Johannes Maron, or joe, born Johannes Hoppe in the GDR. Raised in West Germany only to return to his home state for uni. Studied software engineering at the Hasso-Plattner institute, dropped out and lived the start-up life. I still live in Potsdam and have the most amazing pug, son and wife (in alphabetical order).</p>
-<h2 id="s-i-have-an-idea-but-where-your-nickname-codingjoe-comes-from">I have an idea but where your nickname "codingjoe" comes from?</h2>
-<p>I am joe, and I code. Honestly, I was young, and I am just happy it's not naughtyb0i420 and thus never changed it.</p>
-<h2 id="s-how-did-you-start-using-django">How did you start using Django?</h2>
-<p>I started using Django for my very first company, I believe it was version 1.3? I have used it for every company I build ever since, and would always do it again.</p>
-<h2 id="s-what-other-framework-do-you-know-and-if-there-is-anything-you-would-like-to-have-in-django-if-you-had-magical-powers">What other framework do you know and if there is anything you would like to have in Django if you had magical powers?</h2>
-<p>Who said I don't have magic powers? The magic of contributing, we all have it and I made good use of it over the years. But my biggest dream would probably be a browser working group to overcome Django's JavaScript hesitance.</p>
-<h2 id="s-what-projects-are-you-working-on-now">What projects are you working on now?</h2>
-<p><a href="https://github.com/relays-to/relay">relay</a>, a communication as a service provider. Think Sentry but for email, SMS, or VoIP. Or like AWS, but instead of shooting Katy Perry into space I hope to funnel the proceeds back into the community that it's build upon. Diamond sponsor or die is what I am aiming for. Until I get there, I am offering all services for free to non-profits or community projects.</p>
-<h2 id="s-which-django-libraries-are-your-favorite-core-or-3rd-party">Which Django libraries are your favorite (core or 3rd party)?</h2>
-<p>I can't live without <a href="https://github.com/django-commons/dj-database-url">dj_database_url</a> and it's siblings like <a href="https://github.com/joke2k/django-environ">django-environ</a>. <a href="https://github.com/heroku/12factor">12-factor</a>, always.</p>
-<h2 id="s-what-are-the-top-three-things-in-django-that-you-like">What are the top three things in Django that you like?</h2>
-<p>People, people, and people. You know who you are! &lt;3</p>
-<h2 id="s-you-have-recently-joined-the-triage-and-review-team-congratulations-i-know-you-are-hosting-now-regular-online-events-on-reviewing-prs-in-discord-could-you-tell-us-a-bit-more-about-this-initiative">You have recently joined the Triage and Review team, congratulations! I know you are hosting now regular online events on reviewing PRs in Discord, could you tell us a bit more about this initiative?</h2>
-<p>Like all the best things in life, I just stumbled into it. I wanted to be more active and my PR queue was empty. I went on Discord asked, and people sent me more than I could review that day. I promised review them the following week and the wheel started turning. Fast-forward to some discussion on <a href="https://djangomed.eu/">DjangoOnTheMed</a> which gave me the confidence to make this a recurring thing. A small nudge from Tim (Schilling) to set up a Discord event and thus the FOSS Fridays were born.</p>
-<h2 id="s-what-makes-a-good-pr-from-a-reviewers-perspective-whats-the-most-common-mistake-you-see">What makes a good PR from a reviewer’s perspective? What’s the most common mistake you see?</h2>
-<p>It's less about the PR itself, but how it came to be. I maintain a lot of community projects where unsolicited feature PRs are all too common. It starts discussion at the wrong end and it requires a lot of mindful communication to convince authors to go back to the drawing board to reject a proposal. Also, "aura farming", patches to large project for the resume, is something I am not too fond of. Mainly because I know that once the PRs is merged, the maintenance burden will fall on me.</p>
-<h2 id="s-ai-is-more-and-more-present-in-the-tech-world-especially-in-code-contributions-and-reviews-how-do-you-feel-about-that-as-a-reviewer-of-django">AI is more and more present in the tech world, especially in code contributions and reviews. How do you feel about that as a reviewer of Django?</h2>
-<p>I think besides the slop, there is one thing often overlooked. AI has decimated the entry level job market, so you have thousands of graduates turning to open-source to grind for XP. While I can genuinely emphasize, I think we need to steer that raw energy towards something better than generating even more code. Hence, FOSS Fridays. Gain XP and create value through review, not code. Given that AI does most of the corporate code writing these days, I believe that the best skill to acquire.</p>
-<h2 id="s-i-know-you-are-maintaining-a-lot-of-projects-related-to-django-thank-you-for-your-work-what-made-you-create-some-projects-in-the-first-place-like-django-health-check-or-django-hijack-for-example">I know you are maintaining a lot of projects related to Django, thank you for your work. What made you create some projects in the first place, like <a href="https://github.com/codingjoe/django-health-check">django-health-check</a> or <a href="https://github.com/django-hijack/django-hijack">django-hijack</a>, for example?</h2>
-<p>The funny thing is, I created none of the once you mentioned. I started as a contributor and apparently did a good job at it. So the projects get transferred to me. My process is almost always the same, I build a company, need feature and if I find a package that is unmaintained, I offer my assistance. Only if the technology doesn't exist, I write my own package.</p>
-<h2 id="s-how-do-you-manage-to-maintain-so-many-projects-at-the-same-time">How do you manage to maintain so many projects at the same time?</h2>
-<p>My solution is twofold. If a project was taken over, I rewrite it from scratch. I am always aiming for an architecture, that can be easily extended via inheritance and avoid adding any settings. Once that is done, I resolve almost all issues with suggestions on how to implement those features within the users own project while constantly trying to improve the documentation. Most of my projects have zero open issues and PRs. The art of a "productive no" is something I could probably fill an entire bookshelf with.</p>
-<h2 id="s-you-currently-sponsor-a-lot-of-projects-and-people-via-github-django-python-homebrew-and-others-whats-your-view-on-funding-open-source-and-what-would-you-tell-companies-that-depend-on-it">You currently sponsor a lot of projects and people via GitHub (Django, Python, Homebrew and others). What’s your view on funding open source, and what would you tell companies that depend on it?</h2>
-<p>I think you need to separate two things. I use personal donations to show appreciation. They won't pay the bills, but the show maintainers that I care. You just need to decide if you need another streaming to pay for another billionaire's mega-yacht or if those 20 bucks are better spend on your first sponsorships. </p>
-<p>Now, corporate sponsorships are a different beast. I believe they are fundamentally broken. For-profits are there to generate profit for their owners. But, they need employees to generate those profits even with all the AI in the world. The one thing you should always ask during an interview, is: "Does the company sponsor any open source projects?" Preferably late in the interview process. It costs nothing to ask, but the pressure will compound. ... Or you do it like my start your own company and do it differently 🤷</p>
-<h2 id="s-how-do-you-envision-the-future-of-django-from-your-perspective">How do you envision the future of Django from your perspective?</h2>
-<p>I can't wait for Django version 2100. While I might not be around for that, I sure hope it'll happen. As for the DSF, I'd hope that it would eventually be able to build or acquire assets and accumulate wealth to be sponsorship independent. I know it sounds far-fetched, but it doesn't mean we shouldn't strive for a Django Software Fund.</p>
-<h2 id="s-after-so-many-times-in-the-django-community-what-makes-you-stay">After so many times in the Django community, what makes you stay?</h2>
-<p>I saved the stranges story for last. A long, long time ago, I was kindly offered a refund for my DjangoCon ticket, because of a tweet violating the CoC. Luckily I somehow managed dial down my ego for a minute and apologized like a grown up. The whole encounter changed how I perceived the subsequent conference and our industry as a whole and my role in it. Sometimes we learn more from our mistakes more than from our successes. The Django community has taught and challenged me so much over the years. All those experiences are now inseparable of who I am today. And even if I left, I hope to think I would carry those things with me always.</p>
-<h2 id="s-is-there-anything-else-youd-like-to-say">Is there anything else you’d like to say?</h2>
-<p>Thank you &lt;3 and go Django 2100!</p>
-<hr />
-<p><strong>Thank you for doing the interview, Joe !</strong></p>
-          </p>
-        </div>
-
-        <!-- Footer Section -->
-        <div class="mt-auto bg-base-200 p-4 rounded-b-2xl">
-          <div class="text-sm text-base-content/70 mb-2">
-            Posted on November 20, 2026 01:00 PM UTC by
-            <a href="http://www.djangoproject.com/rss/weblog/" class="link link-hover text-primary"
-              >Django Weblog</a
-            >
-          </div>
-          <a
-            href="https://www.djangoproject.com/weblog/2026/nov/20/dsf-member-of-the-month-johannes-maron/"
-            class="btn btn-secondary btn-sm w-full hover:btn-accent transition-colors duration-300"
-          >
-            Read More
-          </a>
-        </div>
-      </div>
-    </div>
-    
-    <div
-      class="card bg-base-100 shadow-xl hover:shadow-2xl transition-shadow duration-300 flex flex-col h-[450px] overflow-hidden"
-    >
-      <div class="card-body p-0 flex flex-col h-full">
-        <!-- Title Section -->
-        <div class="bg-primary text-primary-content p-4 rounded-t-2xl">
-          
-          <h2 class="card-title text-xl font-bold text-white">
-            <a href="https://realpython.com/quizzes/python-interview-problem-parsing-csv-files/" class="hover:underline"
-              >Quiz: Python Practice Problems: Parsing CSV Files</a
-            >
-          </h2>
-          
-        </div>
-
-        <!-- Content Section -->
-        <div class="p-4 flex-grow overflow-hidden">
-          <p class="text-base-content">
-            Practice parsing CSV files in Python with the csv module, generators, pytest, and pandas, and get ready to discuss your solutions in an interview.
-          </p>
-        </div>
-
-        <!-- Footer Section -->
-        <div class="mt-auto bg-base-200 p-4 rounded-b-2xl">
-          <div class="text-sm text-base-content/70 mb-2">
-            Posted on November 20, 2026 12:00 PM UTC by
-            <a href="https://realpython.com/atom.xml" class="link link-hover text-primary"
-              >Real Python</a
-            >
-          </div>
-          <a
-            href="https://realpython.com/quizzes/python-interview-problem-parsing-csv-files/"
-            class="btn btn-secondary btn-sm w-full hover:btn-accent transition-colors duration-300"
-          >
-            Read More
-          </a>
-        </div>
-      </div>
-    </div>
-    
-    <div
-      class="card bg-base-100 shadow-xl hover:shadow-2xl transition-shadow duration-300 flex flex-col h-[450px] overflow-hidden"
-    >
-      <div class="card-body p-0 flex flex-col h-full">
-        <!-- Title Section -->
-        <div class="bg-primary text-primary-content p-4 rounded-t-2xl">
-          
-          <h2 class="card-title text-xl font-bold text-white">
-            <a href="https://www.djangoproject.com/weblog/2026/nov/19/malcolm-prize-awarded-to-raffaella-suardini/" class="hover:underline"
-              >2026 Malcolm Tredinnick Memorial Prize awarded to Raffaella Suardini</a
-            >
-          </h2>
-          
-        </div>
-
-        <!-- Content Section -->
-        <div class="p-4 flex-grow overflow-hidden">
-          <p class="text-base-content">
-            <p>We are pleased to announce that the <a href="/weblog/2026/oct/01/nominate-someone-for-the-2026-malcolm-prize/">2026 Malcolm Tredinnick Memorial Prize</a> has been awarded to <a href="https://raffaella.dev">Raffaella Suardini</a>!</p>
-<p>Raffaella embodies the values that define the Django community: generosity, respect, thoughtfulness, and a deep commitment to supporting others. She is a tireless community leader who creates spaces where newcomers thrive ❤️, exactly in the spirit of <a href="/foundation/prizes/">our prize and Malcolm Tredinnick’s work</a>.</p>
-<p><img alt="Raffaella Suardini on stage at EuroPython" src="https://media.djangoproject.com/blog/images/2026/11/Raffaella_Suardini_europython.jpg" /></p>
-<h1 id="s-about-raffaella">About Raffaella</h1>
-<p>As an admin of Djangonaut Space, Raffaella helps make the program a welcoming place for new contributors. She writes session announcements, keeps Djangonauts informed and connected, and speaks about building inclusive open-source communities, including at FOSDEM 2025.
-Beyond Djangonaut Space, Raffaella is an organizer of PyCon Italia, a Django Girls+ coach where she mentors people new to Django, and an individual member of the Django Software Foundation.</p>
-<h1 id="s-what-people-said-about-raffaellas-involvement-in-the-community">What people said about Raffaella’s involvement in the community:</h1>
-<blockquote>
-<p>As a long-time Djangonaut Space admin and session organizer, she celebrates everybody’s wins with authentic enthusiasm and amplifies the visibility of the Djangonauts on social media. Raffaella is really interested in the Djangonauts as a whole, and she has a talent for connecting people with similar interests. She shares stories from her own experience that people can relate to; one of them made me feel at home in the Django community.</p>
-</blockquote>
-<hr />
-<blockquote>
-<p>She also takes a genuine interest in people’s Django contribution successes beyond the program and keeps supporting and connecting people, for example, on Mastodon.</p>
-</blockquote>
-<hr />
-<blockquote>
-<p>Since the program, she has joined the Django Triage &amp; Review team, become an admin of Djangonaut Space, and helped lead the “Updates on Django” section of Django News. She has volunteered at many PyCon and DjangoCon events, organized her first Django Girls event, and spoken publicly to share her story with the community.</p>
-</blockquote>
-<hr />
-<blockquote>
-<p>Newcomers and longtime members alike are inspired by her willingness to help, her energy to make things better, and her fresh ideas, always with a smile.</p>
-</blockquote>
-<h1 id="s-other-nominees">Other nominees</h1>
-<p>Other nominations for this year included:</p>
-<ul>
-<li><strong>Ben Cardy</strong></li>
-<li><strong>Abigail Afi Gbadago</strong></li>
-<li><strong>Andy Miller</strong></li>
-<li><strong>Apoorv Garg</strong></li>
-<li><strong>Carlton Gibson</strong></li>
-<li><strong>Jay Miller</strong></li>
-<li><strong>Lilian Tran</strong></li>
-<li><strong>Mike Edmunds</strong></li>
-<li><strong>Omar Abou Mrad</strong></li>
-<li><strong>Paolo Melchiorre</strong></li>
-<li><strong>Peter Grandstaff</strong></li>
-<li><strong>Sarah Abderemane</strong></li>
-<li><strong>Simon Charette</strong></li>
-</ul>
-<hr />
-<p>Malcolm would be very proud of the legacy he has fostered in our community. Each year we receive many nominations, and it is always hard to pick the winner. If your nominee didn’t make it this year, you can always nominate them again next year!</p>
-<p>Congratulations, Raffaella, on the well-deserved honour!</p>
-          </p>
-        </div>
-
-        <!-- Footer Section -->
-        <div class="mt-auto bg-base-200 p-4 rounded-b-2xl">
-          <div class="text-sm text-base-content/70 mb-2">
-            Posted on November 19, 2026 05:22 PM UTC by
-            <a href="http://www.djangoproject.com/rss/weblog/" class="link link-hover text-primary"
-              >Django Weblog</a
-            >
-          </div>
-          <a
-            href="https://www.djangoproject.com/weblog/2026/nov/19/malcolm-prize-awarded-to-raffaella-suardini/"
-            class="btn btn-secondary btn-sm w-full hover:btn-accent transition-colors duration-300"
-          >
-            Read More
-          </a>
-        </div>
-      </div>
-    </div>
-    
-    <div
-      class="card bg-base-100 shadow-xl hover:shadow-2xl transition-shadow duration-300 flex flex-col h-[450px] overflow-hidden"
-    >
-      <div class="card-body p-0 flex flex-col h-full">
-        <!-- Title Section -->
-        <div class="bg-primary text-primary-content p-4 rounded-t-2xl">
-          
-          <h2 class="card-title text-xl font-bold text-white">
-            <a href="https://pyfound.blogspot.com/2026/11/de-fanging-dangerous-triggers-in-github.html" class="hover:underline"
-              >De-fanging dangerous triggers in GitHub Actions across an organization</a
-            >
-          </h2>
-          
-        </div>
-
-        <!-- Content Section -->
-        <div class="p-4 flex-grow overflow-hidden">
-          <p class="text-base-content">
-            <h3 style="text-align: left;"><span style="font-size: 11pt; white-space: pre-wrap;">Authors: Mike Fiedler, Seth Larson</span></h3><span id="docs-internal-guid-ef9de01e-7fff-03f1-aef6-ce4e4d25aad1"><p style="line-height: 1.38; margin-bottom: 12pt; margin-top: 12pt; text-align: left;"><span face="Arial, sans-serif" style="font-size: 11pt; font-variant: normal; vertical-align: baseline; white-space: pre-wrap;">On December 2, 2026, GitHub will</span><a href="https://github.blog/changelog/2026-11-02-pull_request_target-blocked-by-default-december-2/" style="text-decoration: none;"><span face="Arial, sans-serif" style="color: black; font-size: 11pt; font-variant: normal; vertical-align: baseline; white-space: pre-wrap;"> </span><span face="Arial, sans-serif" style="color: #1155cc; font-size: 11pt; font-variant: normal; text-decoration: underline; vertical-align: baseline; white-space: pre-wrap;">start blocking the </span><span>pull_request_target</span><span face="Arial, sans-serif" style="color: #1155cc; font-size: 11pt; font-variant: normal; text-decoration: underline; vertical-align: baseline; white-space: pre-wrap;"> trigger by default</span></a><span face="Arial, sans-serif" style="font-size: 11pt; font-variant: normal; vertical-align: baseline; white-space: pre-wrap;"> in public repositories. If that sentence means nothing to you, this post is for you. If it fills you with dread, it is also for you.</span></p><p style="line-height: 1.38; margin-bottom: 12pt; margin-top: 12pt; text-align: left;"><span face="Arial, sans-serif" style="font-size: 11pt; font-variant: normal; vertical-align: baseline; white-space: pre-wrap;">The short version: a handful of GitHub Actions triggers let a stranger on the internet start a workflow that may have access to your secrets. On a GitHub Team or Enterprise plan, you can turn them off for every repository in your organization with one policy. On a Free plan, you can do it one repository at a time. Set the policy up, check what it would block, then enforce it.</span></p><p style="line-height: 1.38; margin-bottom: 12pt; margin-top: 12pt; text-align: left;"><span face="Arial, sans-serif" style="font-size: 11pt; font-variant: normal; vertical-align: baseline; white-space: pre-wrap;">Mike Fiedler, PyPI Safety and Security Engineer, and Seth Larson, Security Developer in Residence, have removed dangerous triggers and applied these policies to the Python Software Foundation (PSF) stewarded GitHub organizations (</span><a href="https://github.com/psf" style="text-decoration: none;"><span face="Arial, sans-serif" style="color: #1155cc; font-size: 11pt; font-variant: normal; text-decoration: underline; vertical-align: baseline; white-space: pre-wrap;">psf</span></a><span face="Arial, sans-serif" style="font-size: 11pt; font-variant: normal; vertical-align: baseline; white-space: pre-wrap;">, </span><a href="https://github.com/python" style="text-decoration: none;"><span face="Arial, sans-serif" style="color: #1155cc; font-size: 11pt; font-variant: normal; text-decoration: underline; vertical-align: baseline; white-space: pre-wrap;">python</span></a><span face="Arial, sans-serif" style="font-size: 11pt; font-variant: normal; vertical-align: baseline; white-space: pre-wrap;">, </span><a href="https://github.com/pypi" style="text-decoration: none;"><span face="Arial, sans-serif" style="color: #1155cc; font-size: 11pt; font-variant: normal; text-decoration: underline; vertical-align: baseline; white-space: pre-wrap;">pypi</span></a><span face="Arial, sans-serif" style="font-size: 11pt; font-variant: normal; vertical-align: baseline; white-space: pre-wrap;">). They also wrote up <a href="https://alpha-omega.dev/blog/de-fanging-dangerous-triggers-in-github-actions-across-an-organization/" rel="nofollow" target="_blank">technical documentation</a> on how to roll these policies out to your own projects and organizations. The full details and technical documentation are available on <a href="https://alpha-omega.dev/blog/de-fanging-dangerous-triggers-in-github-actions-across-an-organization/" rel="nofollow" target="_blank">the Alpha-Omega blog</a>.</span></p><div><span face="Arial, sans-serif" style="font-size: 11pt; font-variant: normal; vertical-align: baseline; white-space: pre-wrap;"><span id="docs-internal-guid-668ee174-7fff-74ee-6666-39ef97454fa9"><h2 style="line-height: 1.38; margin-bottom: 4pt; margin-top: 18pt; text-align: left;"><span style="font-size: 17pt; font-variant: normal; vertical-align: baseline;">Have dangerous triggers caused real incidents?</span></h2><p style="line-height: 1.38; margin-bottom: 12pt; margin-top: 12pt; text-align: left;"><span style="font-size: 11pt; font-variant: normal; vertical-align: baseline;">Yes, repeatedly. A few that have affected projects hosted on PyPI directly:</span></p><ul style="margin-bottom: 0px; margin-top: 0px; padding-inline-start: 48px; text-align: left;"><li style="font-size: 11pt; font-variant: normal; vertical-align: baseline; white-space: pre;"><p style="line-height: 1.38; margin-bottom: 0pt; margin-top: 12pt;"><a href="https://blog.pypi.org/posts/2024-12-11-ultralytics-attack-analysis/" style="text-decoration: none;"><span style="color: #1155cc; font-size: 11pt; font-variant: normal; text-decoration: underline; vertical-align: baseline; white-space: pre-wrap;">Ultralytics, December 2024</span></a><span style="font-size: 11pt; font-variant: normal; vertical-align: baseline; white-space: pre-wrap;">. The project's GitHub Actions workflows were compromised and the build cache was poisoned, which put malicious releases on PyPI. Seth wrote PyPI's analysis.</span><a href="https://blog.yossarian.net/2024/12/06/zizmor-ultralytics-injection" style="text-decoration: none;"><span style="color: black; font-size: 11pt; font-variant: normal; vertical-align: baseline; white-space: pre-wrap;"> </span><span style="color: #1155cc; font-size: 11pt; font-variant: normal; text-decoration: underline; vertical-align: baseline; white-space: pre-wrap;">William Woodruff's write-up</span></a><span style="font-size: 11pt; font-variant: normal; vertical-align: baseline; white-space: pre-wrap;"> traces the entry point to a </span><span>pull_request_target</span><span style="font-size: 11pt; font-variant: normal; vertical-align: baseline; white-space: pre-wrap;"> workflow.</span></p></li><li style="font-size: 11pt; font-variant: normal; vertical-align: baseline; white-space: pre;"><p style="line-height: 1.38; margin-bottom: 0pt; margin-top: 0pt;"><a href="https://blog.pypi.org/posts/2026-04-02-incident-report-litellm-telnyx-supply-chain-attack/" style="text-decoration: none;"><span style="color: #1155cc; font-size: 11pt; font-variant: normal; text-decoration: underline; vertical-align: baseline; white-space: pre-wrap;">LiteLLM and Telnyx, March 2026</span></a><span style="font-size: 11pt; font-variant: normal; vertical-align: baseline; white-space: pre-wrap;">. Malicious releases of both packages were published after an API token was exposed through an exploited Trivy dependency.</span><a href="https://www.stepsecurity.io/blog/trivy-compromised-a-second-time---malicious-v0-69-4-release" style="text-decoration: none;"><span style="color: black; font-size: 11pt; font-variant: normal; vertical-align: baseline; white-space: pre-wrap;"> </span><span style="color: #1155cc; font-size: 11pt; font-variant: normal; text-decoration: underline; vertical-align: baseline; white-space: pre-wrap;">StepSecurity traced</span></a><span style="font-size: 11pt; font-variant: normal; vertical-align: baseline; white-space: pre-wrap;"> the Trivy compromise back to a </span><span>pull_request_target</span><span style="font-size: 11pt; font-variant: normal; vertical-align: baseline; white-space: pre-wrap;"> workflow exploited three weeks earlier. We worked with both maintainer teams on token rotation, release removals, and moving to Trusted Publishers, which both projects have since adopted.</span></p></li><li style="font-size: 11pt; font-variant: normal; vertical-align: baseline; white-space: pre;"><p style="line-height: 1.38; margin-bottom: 12pt; margin-top: 0pt;"><a href="https://labs.cloudsecurityalliance.org/research/csa-research-note-pypi-elementarydata-supply-chain-20260429/" style="text-decoration: none;"><span style="color: #1155cc; font-size: 11pt; font-variant: normal; text-decoration: underline; vertical-align: baseline; white-space: pre-wrap;">elementary-data, April 2026</span></a><span style="font-size: 11pt; font-variant: normal; vertical-align: baseline; white-space: pre-wrap;">. A workflow triggered by comments puts the comment text straight into a shell script. One crafted comment on a pull request ran with a token that could be written to the repository. The attacker used it to commit a malicious file and push a release tag, and the project's own release pipeline published the result to PyPI.</span></p></li></ul><p style="line-height: 1.38; margin-bottom: 12pt; margin-top: 12pt; text-align: left;"><span style="font-size: 11pt; font-variant: normal; vertical-align: baseline;">The maintainers behind these projects weren't careless. These triggers look harmless in a workflow file, and the unsafe version is one line away from the safe one.</span></p><div style="text-align: left;"><span style="font-size: 11pt; font-variant: normal; vertical-align: baseline;"><span id="docs-internal-guid-f2358dda-7fff-a93c-d2d0-ebaa7a7b9606"><h2 style="line-height: 1.38; margin-bottom: 4pt; margin-top: 18pt; text-align: left;"><span style="font-size: 17pt; font-variant: normal; vertical-align: baseline;">Why are these triggers dangerous?</span></h2><p style="line-height: 1.38; margin-bottom: 12pt; margin-top: 12pt; text-align: left;"><span style="font-size: 11pt; font-variant: normal; vertical-align: baseline;">Insecure triggers can run workflows with access to your secrets, and a stranger can start them.</span></p><p style="line-height: 1.38; margin-bottom: 12pt; margin-top: 12pt; text-align: left;"><span style="font-size: 11pt; font-variant: normal; vertical-align: baseline;">When someone opens a pull request from a fork, the </span><span>pull_request</span><span style="font-size: 11pt; font-variant: normal; vertical-align: baseline;"> trigger runs their code with a read-only token and no secrets. That's the safe one.</span></p><p style="line-height: 1.38; margin-bottom: 12pt; margin-top: 12pt; text-align: left;"><span>pull_request_target</span><span style="font-size: 11pt; font-variant: normal; vertical-align: baseline;"> looks </span><span style="font-size: 11pt; font-style: italic; font-variant: normal; vertical-align: baseline;">almost the same</span><span style="font-size: 11pt; font-variant: normal; vertical-align: baseline;"> in a workflow file and behaves very differently. It runs with a read/write token and access to your repository and organization secrets. GitHub built it for chores like labeling pull requests from forks, where the workflow never touches the contributor's code. The trouble starts when a workflow checks out the pull request and runs it anyway:</span></p><p style="line-height: 1.38; margin-bottom: 12pt; margin-top: 12pt; text-align: left;"><span style="font-size: 11pt; font-variant: normal; vertical-align: baseline;"><!--HTML generated using hilite.me--></span></p><div style="background: rgb(240, 240, 240); border-color: gray; border-image: none; border-style: solid; border-width: 0.1em 0.1em 0.1em 0.8em; border: solid gray; overflow: auto; padding: 0.2em 0.6em; text-align: left; width: auto;"><pre style="line-height: 125%; margin: 0px;"><span style="font-size: 11pt; font-variant: normal; vertical-align: baseline;"><span></span><span style="color: #062873; font-weight: bold;">on</span>:<span style="color: #bbbbbb;"> </span>pull_request_target
-<span style="color: #062873; font-weight: bold;">jobs</span>:
-<span style="color: #bbbbbb;">  </span><span style="color: #062873; font-weight: bold;">test</span>:
-<span style="color: #bbbbbb;">    </span><span style="color: #062873; font-weight: bold;">runs-on</span>:<span style="color: #bbbbbb;"> </span>ubuntu-latest
-<span style="color: #bbbbbb;">    </span><span style="color: #062873; font-weight: bold;">steps</span>:
-<span style="color: #bbbbbb;">      </span>-<span style="color: #bbbbbb;"> </span><span style="color: #062873; font-weight: bold;">uses</span>:<span style="color: #bbbbbb;"> </span>actions/checkout@v6
-<span style="color: #bbbbbb;">        </span><span style="color: #062873; font-weight: bold;">with</span>:
-<span style="color: #bbbbbb;">          </span><span style="color: #60a0b0; font-style: italic;"># a stranger's code</span>
-<span style="color: #bbbbbb;">          </span><span style="color: #062873; font-weight: bold;">ref</span>:<span style="color: #bbbbbb;"> </span>${{ github.event.pull_request.head.sha }}<span style="color: #bbbbbb;">  </span>
-<span style="color: #bbbbbb;">      </span><span style="color: #60a0b0; font-style: italic;"># running with your secrets</span>
-<span style="color: #bbbbbb;">      </span>-<span style="color: #bbbbbb;"> </span><span style="color: #062873; font-weight: bold;">run</span>:<span style="color: #bbbbbb;"> </span>make test<span style="color: #bbbbbb;">                                    </span>
-</span></pre></div><p style="text-align: left;"></p><p style="line-height: 1.38; margin-bottom: 12pt; margin-top: 12pt; text-align: left;"><span style="font-size: 11pt; font-variant: normal; vertical-align: baseline;">Anyone with a GitHub account can open that pull request. Their code now runs with your credentials. This is called a "pwn request", and </span><a href="https://securitylab.github.com/resources/github-actions-preventing-pwn-requests/" style="font-size: 11pt; text-decoration: none;"><span style="color: #1155cc; font-size: 11pt; font-variant: normal; text-decoration: underline; vertical-align: baseline;">GitHub's docs</span></a><span style="font-size: 11pt; font-variant: normal; vertical-align: baseline;"> describe it as the root cause of multiple supply-chain compromises.</span></p><p style="line-height: 1.38; margin-bottom: 12pt; margin-top: 12pt; text-align: left;"><span style="font-size: 11pt; font-variant: normal; vertical-align: baseline;">The </span><span>issue_comment</span><span style="font-size: 11pt; font-variant: normal; vertical-align: baseline;"> trigger carries the same risk. This trigger fires when anyone comments on an issue or pull request, and the workflow runs with the repository's token and secrets. Sometimes the victim is a "comment </span><span>/test</span><span style="font-size: 11pt; font-variant: normal; vertical-align: baseline;"> to run CI" bot that checks out the pull request and runs their code. Sometimes the workflow pastes the comment text into a templated shell command, and the comment turns out to inject different instructions into the workflow shell.</span></p><div style="text-align: left;"><span style="font-size: 11pt; font-variant: normal; vertical-align: baseline;"><span id="docs-internal-guid-6a2b362f-7fff-ae37-ad5f-3b9e068533b9"><p style="line-height: 1.38; margin-bottom: 4pt; margin-top: 16pt; text-align: left;"></p><h3 style="text-align: left;"><span style="font-size: 17pt; font-variant: normal; vertical-align: baseline;">How did Alpha-Omega support this work?</span></h3><a href="https://alpha-omega.dev/" style="font-size: 11pt; text-decoration: none;"><span style="color: #1155cc; font-size: 11pt; font-variant: normal; text-decoration: underline; vertical-align: baseline;">Alpha-Omega</span></a><span style="font-size: 11pt; font-variant: normal; vertical-align: baseline;"> is a fund and catalyst for sustainable open source security improvements. Alpha-Omega supports Mike's role as PyPI Safety &amp; Security Engineer and Seth's role as Security Developer in Residence at the PSF.</span><p></p><p style="line-height: 1.38; margin-bottom: 12pt; margin-top: 12pt; text-align: left;"><span style="font-size: 11pt; font-variant: normal; vertical-align: baseline;">That support is what gives us the time for the work behind this post:</span></p><ul style="margin-bottom: 0px; margin-top: 0px; padding-inline-start: 48px; text-align: left;"><li style="font-size: 11pt; font-variant: normal; vertical-align: baseline; white-space: pre;"><p style="line-height: 1.38; margin-bottom: 0pt; margin-top: 12pt;"><span style="font-size: 11pt; font-variant: normal; vertical-align: baseline; white-space: pre-wrap;">Seth wrote PyPI's analysis of the Ultralytics attack</span></p></li><li style="font-size: 11pt; font-variant: normal; vertical-align: baseline; white-space: pre;"><p style="line-height: 1.38; margin-bottom: 0pt; margin-top: 0pt;"><span style="font-size: 11pt; font-variant: normal; vertical-align: baseline; white-space: pre-wrap;">Mike and Seth worked with the LiteLLM and Telnyx maintainers during their incident, and wrote up the guidance for everyone else</span></p></li><li style="font-size: 11pt; font-variant: normal; vertical-align: baseline; white-space: pre;"><p style="line-height: 1.38; margin-bottom: 0pt; margin-top: 0pt;"><span style="font-size: 11pt; font-variant: normal; vertical-align: baseline; white-space: pre-wrap;">Mike set up the event policy for the </span><span>pypi</span><span style="font-size: 11pt; font-variant: normal; vertical-align: baseline; white-space: pre-wrap;"> GitHub organization</span></p></li><li style="font-size: 11pt; font-variant: normal; vertical-align: baseline; white-space: pre;"><p style="line-height: 1.38; margin-bottom: 0pt; margin-top: 0pt;"><span style="font-size: 11pt; font-variant: normal; vertical-align: baseline; white-space: pre-wrap;">Seth is working to migrate the few remaining repositories using insecure triggers in the </span><span>python</span><span style="font-size: 11pt; font-variant: normal; vertical-align: baseline; white-space: pre-wrap;"> GitHub organization before enabling the event policy</span></p></li><li style="font-size: 11pt; font-variant: normal; vertical-align: baseline; white-space: pre;"><p style="line-height: 1.38; margin-bottom: 12pt; margin-top: 0pt;"><span style="font-size: 11pt; font-variant: normal; vertical-align: baseline; white-space: pre-wrap;">Mike and Seth wrote this guide so other organizations can do the same!</span></p></li></ul><h4 style="line-height: 1.38; margin-bottom: 0pt; margin-top: 0pt; text-align: left;"><span style="font-size: 11pt; font-variant: normal; vertical-align: baseline;"><span style="color: #434343; font-size: 18.6667px;">About the Python Software Foundation</span></span></h4><p style="line-height: 1.38; margin-bottom: 0pt; margin-top: 0pt; text-align: left;"><span style="font-size: 11pt; font-variant: normal; vertical-align: baseline;">The PSF is a non-profit whose mission is to promote, protect, and advance the Python programming language, and to support and facilitate the growth of a diverse and international community of Python programmers. The PSF supports the Python community using corporate sponsorships, grants, and donations. Are you interested in sponsoring or donating to the PSF so it can continue supporting Python and its community? Check out our</span><a href="https://www.python.org/sponsors/application/" style="text-decoration: none;"><span style="color: #1155cc; font-size: 11pt; font-variant: normal; text-decoration: underline; vertical-align: baseline;"> sponsorship program</span></a><span style="font-size: 11pt; font-variant: normal; vertical-align: baseline;">,</span><a href="https://psfmember.org/civicrm/contribute/transact?reset=1&amp;id=2" style="text-decoration: none;"><span style="color: #1155cc; font-size: 11pt; font-variant: normal; text-decoration: underline; vertical-align: baseline;"> donate directly here</span></a><span style="font-size: 11pt; font-variant: normal; vertical-align: baseline;">, or contact our team!&nbsp;</span></p><div><span style="font-size: 11pt; font-variant: normal; vertical-align: baseline;"><br /></span></div></span></span></div></span></span></div></span></span></div></span>
-          </p>
-        </div>
-
-        <!-- Footer Section -->
-        <div class="mt-auto bg-base-200 p-4 rounded-b-2xl">
-          <div class="text-sm text-base-content/70 mb-2">
-            Posted on November 18, 2026 05:46 PM UTC by
-            <a href="http://pyfound.blogspot.com/atom.xml" class="link link-hover text-primary"
-              >Python Software Foundation</a
-            >
-          </div>
-          <a
-            href="https://pyfound.blogspot.com/2026/11/de-fanging-dangerous-triggers-in-github.html"
-            class="btn btn-secondary btn-sm w-full hover:btn-accent transition-colors duration-300"
-          >
-            Read More
-          </a>
-        </div>
-      </div>
-    </div>
-    
   </div>
   <div class="mt-8"><div class="btn-group my-4"><a href="index.html" class="btn">«</a><a href="index.html" class="btn hover:bg-primary hover:shadow-lg hover:shadow-primary/50">1</a><button class="btn btn-active hover:bg-primary hover:shadow-lg hover:shadow-primary/50">2</button><a href="index3.html" class="btn hover:bg-primary hover:shadow-lg hover:shadow-primary/50">3</a><a href="index4.html" class="btn hover:bg-primary hover:shadow-lg hover:shadow-primary/50">4</a><a href="index3.html" class="btn">»</a></div></div>
 </div>
@@ -1623,8 +1758,8 @@ Beyond Djangonaut Space, Raffaella is an organizer of PyCon Italia, a Django Gir
 <ul class="menu p-4 w-80 min-h-full bg-base-200 text-base-content">
   <li class="menu-title">Stats</li>
   
-    <li><a>Total Entries: 8323</a></li>
-    <li><a>Unique Feeds: 372</a></li>
+    <li><a>Total Entries: 8384</a></li>
+    <li><a>Unique Feeds: 373</a></li>
     
 
   <li class="menu-title mt-4">Top Authors</li>
