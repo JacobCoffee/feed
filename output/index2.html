@@ -53,6 +53,153 @@
         <div class="bg-primary text-primary-content p-4 rounded-t-2xl">
           
           <h2 class="card-title text-xl font-bold text-white">
+            <a href="https://sethmlarson.dev/how-to-find-and-upgrade-256-bit-curve-keys?utm_campaign=rss" class="hover:underline"
+              >How to find and upgrade SSH and PGP keys using P-256, ED25519, and Curve25519</a
+            >
+          </h2>
+          
+        </div>
+
+        <!-- Content Section -->
+        <div class="p-4 flex-grow overflow-hidden">
+          <p class="text-base-content">
+            <p>Note that there are <strong>two</strong> current concerns with cryptography
+that are relevant right now (Dec 4th, 2026):</p>
+
+<ul>
+<li>Post-Quantum Cryptography (PQC)</li>
+<li>256-bit Elliptic Curves (EC) such as P-256, ED25519, and Curve25519</li>
+</ul>
+
+<p>This blog post focuses on the second topic. However, while you're already making changes
+to your SSH configuration you can enable post-quantum <em>key exchange</em> 
+by adding this line to your <code>ssh_config</code> for OpenSSH 9.9+:</p>
+
+<pre><code>Host *
+    ...
+    KeyExchange mlkem768x25519-sha256
+</code></pre>
+
+<p>GitHub already supports this algorithm for <em>key exchange</em>.
+You can test that it's working like so:</p>
+
+<pre><code>ssh -v git@github.com 2&gt; &gt;(grep 'kex: algorithm')
+debug1: kex: algorithm: mlkem768x25519-sha256
+</code></pre>
+
+<p>If you see anything except <code>mlkem768x25519-sha256</code>
+after <code>kex: algorithm</code> then your SSH configuration
+change hasn't taken effect, maybe your config is elsewhere?</p>
+
+<p>Covered more below, post-quantum algorithms for
+<em>authentication</em> (and even P-384, frustratingly) are not
+well-supported today by SSH clients, servers, hardware keys, and password
+managers meaning most of us can't start using a quantum-safe
+algorithm yet. I am hopeful that will change rapidly with the
+news of 256-bit elliptic curve security.</p>
+
+<!-- more -->
+
+<p>Probably the strongest evidence that there exists an expensive break
+of 256-bit elliptic curves arrived yesterday, <a href="https://blog.google/security/keeping-https-connections-safe-in-chrome/">Google announced that
+root and intermediate CA certificates</a> (read: "long-lived") that used
+the ECDSA P-256 curve would not be accepted after March 17, 2027.
+This is ~100 days (a very short timespan for anything that affects "all CAs")
+and <a href="https://unmitigatedrisk.com/2026/12/why-your-ca-is-about-to-have-a-busy-december/">would affect ~25% of all web traffic</a>, which is not something one would do for no reason.</p>
+
+<p>Speaking of long-lived keys, SSH and PGP keys are similar to root and intermediate CA
+certificates in that way. I don't think this is a "drop everything and do this now"
+situation, but the timeline of "next three months" seems prudent.
+Here's how to find keys that you should upgrade
+on your system:</p>
+
+<!-- more -->
+
+<div class="codehilite">
+<pre><span></span><code>ssh-add<span class="w"> </span>-L<span class="w"> </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span>-E<span class="w"> </span><span class="s1">'^[^ ]*(nistp256|25519)'</span><span class="w"> </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span>-vE<span class="w"> </span><span class="s1">'^[^ ]*ml-?dsa'</span>
+</code></pre>
+</div>
+
+<p>This command finds P-256, ED25519, and Curve25519 keys that are registered with
+your SSH agent. The same is true for PGP keys, if you have those on your system:</p>
+
+<pre><code>gpg -k --keyid-format long | grep -E '^(pub|sub|sec|ssb)[#&gt;]? +[^/ ]*(25519|256)' | grep -viE 'ky[0-9]|dil[0-9]|ml-?kem|ml-?dsa'
+</code></pre>
+
+<p>Here's what running these two commands returns on my computer as of this morning:</p>
+
+<div class="codehilite">
+<pre><span></span><code>$<span class="w"> </span>ssh-add<span class="w"> </span>-L<span class="w"> </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span>-E<span class="w"> </span><span class="s1">'^[^ ]*(nistp256|25519)'</span><span class="w"> </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span>-vE<span class="w"> </span><span class="s1">'^[^ ]*ml-?dsa'</span>
+ssh-ed25519<span class="w"> </span>AAAAC3NzaC1lZDI1NTE5AAAAINzmaKr8fHsDNPeht128GMbA+fe53pjYbPgS0V8dhjfK<span class="w"> </span>SSH
+
+$<span class="w"> </span>gpg<span class="w"> </span>-k<span class="w"> </span>--keyid-format<span class="w"> </span>long<span class="w"> </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span>-E<span class="w"> </span><span class="s1">'^(pub|sub|sec|ssb)[#&gt;]? +[^/ ]*(25519|256)'</span><span class="w"> </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span>-viE<span class="w"> </span><span class="s1">'ky[0-9]|dil[0-9]|ml-?kem|ml-?dsa'</span>
+</code></pre>
+</div>
+
+<p>Okay, so my SSH key is using ED25519 meaning a 256-bit elliptic curve. Running <code>gpg</code> didn't detect any hits and digging
+in deeper it seems my PGP key is using RSA-4096 which is not a concern for <em>today</em>.
+Okay, so let's upgrade the SSH key now. Unfortunately I'm not able to generate
+quantum-safe SSH keys yet (<code>ssh -Q key | grep -i mldsa</code> is empty), Ubuntu 26.04.1 ships
+10.2p1, but support for <code>mldsa44-ed25519</code> in OpenSSH 10.6p2.</p>
+
+<p>GitHub doesn't support ML-DSA for SSH yet (<a href="https://datatracker.ietf.org/doc/draft-sfluhrer-ssh-mldsa/">SSH ML-DSA is still an IETF draft</a>).
+If <a href="https://github.com/orgs/community/discussions/214623">GitHub supports <code>mldsa44-ed25519</code> SSH keys</a> at the time you're reading this then use <code>ssh-keygen -t mldsa44-ed25519 ...</code>, otherwise proceed with P-384 or RSA-4096.</p>
+
+<p>You can generate a P-384 elliptic curve SSH key like so:</p>
+
+<pre><code>ssh-keygen -t ecdsa -b 384 -C '(comment)' (...options for encryption like '-a 100')
+</code></pre>
+
+<p>Note that if you're generating a new key with a hardware key (<code>-sk</code> suffix) please check that the
+generated key is <em>actually using P-384</em>, OpenSSH will ignore
+the <code>-b</code> option for hardware keys. From the OpenSSH <code>-b</code> manpage:</p>
+
+<blockquote>
+  <p>"ECDSA-SK, Ed25519 and Ed25519-SK keys have a fixed length and the -b flag will be ignored."</p>
+</blockquote>
+
+<p>After you generate the file locally, <a href="https://jola.dev/posts/you-cant-afford-ssh-keys-disk">register the SSH key with your password
+manager</a>
+and remove the files from your filesystem. Funnily enough, this is how I
+discovered that <a href="https://bitwarden.com/help/about-ssh/">Bitwarden only supports ED25519 and RSA SSH keys</a>. It pains me to say that
+having an RSA-4096 key is a decent stop-gap at this point until you
+can upgrade to a quantum-safe key across both your hardware key / password manager
+and services you're using the key with.</p>
+
+<p>After you've generated and tested using your new key then don't forget to unregister
+your now unused key with services and removing the key from your SSH agent, computer, etc.</p>
+
+<p>Thank you to <a href="https://yossarian.net/">William Woodruff</a> for reviewing this document prior to publication.</p>
+<br /><hr /><p>Thanks for reading ♥ I would love to hear your thoughts! Contact me via <a href="https://mastodon.social/@sethmlarson">Mastodon</a>, <a href="https://bsky.app/profile/sethmlarson.dev">Bluesky</a>, or <a href="mailto:sethmichaellarson@gmail.com">email</a>. Browse the <a href="https://sethmlarson.dev/">blog archive</a>. Check out my <a href="https://sethmlarson.dev/blogroll">blogroll</a>.</p><hr /><br />
+          </p>
+        </div>
+
+        <!-- Footer Section -->
+        <div class="mt-auto bg-base-200 p-4 rounded-b-2xl">
+          <div class="text-sm text-base-content/70 mb-2">
+            Posted on December 04, 2026 12:00 AM UTC by
+            <a href="https://sethmlarson.dev/feed" class="link link-hover text-primary"
+              >Seth Michael Larson</a
+            >
+          </div>
+          <a
+            href="https://sethmlarson.dev/how-to-find-and-upgrade-256-bit-curve-keys?utm_campaign=rss"
+            class="btn btn-secondary btn-sm w-full hover:btn-accent transition-colors duration-300"
+          >
+            Read More
+          </a>
+        </div>
+      </div>
+    </div>
+    
+    <div
+      class="card bg-base-100 shadow-xl hover:shadow-2xl transition-shadow duration-300 flex flex-col h-[450px] overflow-hidden"
+    >
+      <div class="card-body p-0 flex flex-col h-full">
+        <!-- Title Section -->
+        <div class="bg-primary text-primary-content p-4 rounded-t-2xl">
+          
+          <h2 class="card-title text-xl font-bold text-white">
             <a href="https://realpython.com/quizzes/python-itertools/" class="hover:underline"
               >Quiz: Python itertools By Example</a
             >
@@ -662,94 +809,7 @@ information.</p>
         <!-- Content Section -->
         <div class="p-4 flex-grow overflow-hidden">
           <p class="text-base-content">
-            <blockquote>
-<p>My canvas is not clearing every time I run my painting app, and on Windows the background appears black instead of white. How do I properly clear or fill the canvas when using QPainter and QPixmap in PyQt6?</p>
-</blockquote>
-<p>If you've been following along with <a href="https://www.pythonguis.com/tutorials/pyqt6-bitmap-graphics/">QPainter tutorials</a> and find that your canvas has a black background &mdash; or that previous drawings aren't being cleared properly &mdash; you're running into one of the most common gotchas when working with <code>QPixmap</code> in PyQt6, especially on Windows.</p>
-<p>The good news is that the fix is simple: you just need to explicitly fill your <code>QPixmap</code> with a color when you create it.</p>
-<h2 id="why-does-the-canvas-appear-black">Why does the canvas appear black?</h2>
-<p>When you create a new <code>QPixmap</code>, the pixel data it contains is <em>uninitialized</em>. On some platforms (particularly Windows), this uninitialized data shows up as solid black. On other platforms, you might see random garbage pixels or a transparent background. The behavior is unpredictable because you're looking at whatever happened to be in that block of memory.</p>
-<p>The solution is to fill the pixmap with your desired background color right after creating it.</p>
-<h2 id="filling-the-canvas-with-a-background-color">Filling the canvas with a background color</h2>
-<p>Here's how to create a <code>QPixmap</code> and fill it with white:</p>
-<div class="code-block">
-<span class="code-block-language code-block-python">python</span>
-<pre><code class="python">from PyQt6 import QtGui
-
-canvas = QtGui.QPixmap(400, 300)
-canvas.fill(QtGui.QColor("#ffffff"))  # Fill entire canvas with white.
-</code></pre>
-</div>
-<p>The <code>fill()</code> method sets every pixel in the pixmap to the color you specify. By calling it immediately after creating the pixmap, you ensure a predictable background before you start drawing anything.</p>
-<p>You can use any color you like &mdash; <code>#ffffff</code> or <code>Qt.GlobalColor.white</code> for white, or any other <code>QColor</code> value.</p>
-<h2 id="a-complete-working-example">A complete working example</h2>
-<p>Here's a full example that creates a small painting application. The canvas starts with a white background, and you can click buttons to draw shapes on it. Notice how <code>canvas.fill()</code> is called right after the <code>QPixmap</code> is created.</p>
-<div class="code-block">
-<span class="code-block-language code-block-python">python</span>
-<pre><code class="python">import sys
-
-from PyQt6 import QtCore, QtGui, QtWidgets
-
-
-class MainWindow(QtWidgets.QMainWindow):
-    def __init__(self):
-        super().__init__()
-
-        self.canvas = QtGui.QPixmap(400, 300)
-        self.canvas.fill(QtGui.QColor("#ffffff"))  # Start with a white canvas.
-
-        self.label = QtWidgets.QLabel()
-        self.label.setPixmap(self.canvas)
-
-        button_draw = QtWidgets.QPushButton("Draw Rectangle")
-        button_draw.clicked.connect(self.draw_rectangle)
-
-        button_clear = QtWidgets.QPushButton("Clear Canvas")
-        button_clear.clicked.connect(self.clear_canvas)
-
-        layout = QtWidgets.QVBoxLayout()
-        layout.addWidget(self.label)
-        layout.addWidget(button_draw)
-        layout.addWidget(button_clear)
-
-        container = QtWidgets.QWidget()
-        container.setLayout(layout)
-        self.setCentralWidget(container)
-
-    def draw_rectangle(self):
-        painter = QtGui.QPainter(self.canvas)
-        pen = QtGui.QPen()
-        pen.setWidth(3)
-        pen.setColor(QtGui.QColor("#333333"))
-        painter.setPen(pen)
-        painter.drawRect(50, 50, 200, 150)
-        painter.end()
-        self.label.setPixmap(self.canvas)
-
-    def clear_canvas(self):
-        self.canvas.fill(QtGui.QColor("#ffffff"))  # Reset to white.
-        self.label.setPixmap(self.canvas)
-
-
-app = QtWidgets.QApplication(sys.argv)
-window = MainWindow()
-window.show()
-app.exec()
-</code></pre>
-</div>
-<p>Copy and run this to see it in action. Click "Draw Rectangle" to paint a shape, then click "Clear Canvas" to reset everything back to white. If you're new to building PyQt6 applications, see <a href="https://www.pythonguis.com/tutorials/pyqt6-creating-your-first-window/">creating your first window</a> for a beginner-friendly introduction.</p>
-<h2 id="how-clearing-works">How clearing works</h2>
-<p>The <code>clear_canvas</code> method does the same thing we did during initialization &mdash; it calls <code>self.canvas.fill()</code> to overwrite every pixel with white, then updates the <code>QLabel</code> by calling <code>setPixmap()</code> again. That's all there is to it. You don't need to call <code>self.update()</code> or any other manual refresh method when you're displaying your pixmap through a <code>QLabel</code>, because <code>setPixmap()</code> already triggers a repaint of the label widget.</p>
-<h2 id="when-do-you-need-selfupdate">When do you need <code>self.update()</code>?</h2>
-<p>If you're painting directly in a widget's <code>paintEvent</code> method (rather than painting onto a <code>QPixmap</code> displayed in a <code>QLabel</code>), then you <em>would</em> need to call <code>self.update()</code> to schedule a repaint after changing your drawing data. This approach is common when <a href="https://www.pythonguis.com/tutorials/pyqt6-creating-your-own-custom-widgets/">creating your own custom widgets</a>. But when you're working with a <code>QPixmap</code> and a <code>QLabel</code> as shown above, calling <code>setPixmap()</code> handles the display update for you.</p>
-<h2 id="summary">Summary</h2>
-<p>Whenever you create a <code>QPixmap</code> to use as a drawing canvas:</p>
-<ol>
-<li>Call <code>canvas.fill()</code> immediately after creation to set a known background color.</li>
-<li>To clear the canvas later, call <code>canvas.fill()</code> again with your background color.</li>
-<li>After modifying the pixmap, call <code>label.setPixmap(canvas)</code> to update the display.</li>
-</ol>
-<p>This approach works reliably across all platforms and avoids the black background issue entirely. For more advanced drawing techniques, including working with <code>QPainter</code> paths and shapes, check out the <a href="https://www.pythonguis.com/tutorials/pyqt6-bitmap-graphics/">QPainter and bitmap graphics</a> tutorial.</p>
+            My canvas is not clearing every time I run my painting app, and on Windows the background appears black instead of white. How do I properly clear or fill the canvas when using QPainter and QPixmap in PyQt6?
           </p>
         </div>
 
@@ -1897,46 +1957,6 @@ or give the <a class="external" href="https://reader.readthedocs.io/en/stable/tu
       </div>
     </div>
     
-    <div
-      class="card bg-base-100 shadow-xl hover:shadow-2xl transition-shadow duration-300 flex flex-col h-[450px] overflow-hidden"
-    >
-      <div class="card-body p-0 flex flex-col h-full">
-        <!-- Title Section -->
-        <div class="bg-primary text-primary-content p-4 rounded-t-2xl">
-          
-          <h2 class="card-title text-xl font-bold text-white">
-            <a href="https://wrongsideofmemphis.com/2026/11/27/what-a-year-huh/" class="hover:underline"
-              >What a year, huh?</a
-            >
-          </h2>
-          
-        </div>
-
-        <!-- Content Section -->
-        <div class="p-4 flex-grow overflow-hidden">
-          <p class="text-base-content">
-            This week marks a full year since the release of Opus 4.5 (24th Nov 2025). And it feels like a decade has happened since then in software. Opus 4.5 was the model that really turned agentic coding from a curiosity that was somehow useful into a real strategy that you could use day to day.But it didn’t stop there. We got new releases, with the Big Two frontier labs (OpenAI and Anthropic) consolidating into models with Small (Luna/Haiku), Medium (Terra/Sonnet), Large (Sol/Opus) and a new XLarge class first introduced with the ominous... <a class="read-more" href="https://wrongsideofmemphis.com/2026/11/27/what-a-year-huh/">Read More</a>
-          </p>
-        </div>
-
-        <!-- Footer Section -->
-        <div class="mt-auto bg-base-200 p-4 rounded-b-2xl">
-          <div class="text-sm text-base-content/70 mb-2">
-            Posted on November 27, 2026 08:00 AM UTC by
-            <a href="http://wrongsideofmemphis.wordpress.com/feed/atom/?tag=english+python" class="link link-hover text-primary"
-              >Jaime Buelta</a
-            >
-          </div>
-          <a
-            href="https://wrongsideofmemphis.com/2026/11/27/what-a-year-huh/"
-            class="btn btn-secondary btn-sm w-full hover:btn-accent transition-colors duration-300"
-          >
-            Read More
-          </a>
-        </div>
-      </div>
-    </div>
-    
   </div>
   <div class="mt-8"><div class="btn-group my-4"><a href="index.html" class="btn">«</a><a href="index.html" class="btn hover:bg-primary hover:shadow-lg hover:shadow-primary/50">1</a><button class="btn btn-active hover:bg-primary hover:shadow-lg hover:shadow-primary/50">2</button><a href="index3.html" class="btn hover:bg-primary hover:shadow-lg hover:shadow-primary/50">3</a><a href="index4.html" class="btn hover:bg-primary hover:shadow-lg hover:shadow-primary/50">4</a><a href="index3.html" class="btn">»</a></div></div>
 </div>
@@ -1948,8 +1968,8 @@ or give the <a class="external" href="https://reader.readthedocs.io/en/stable/tu
 <ul class="menu p-4 w-80 min-h-full bg-base-200 text-base-content">
   <li class="menu-title">Stats</li>
   
-    <li><a>Total Entries: 8406</a></li>
-    <li><a>Unique Feeds: 374</a></li>
+    <li><a>Total Entries: 8285</a></li>
+    <li><a>Unique Feeds: 370</a></li>
     
 
   <li class="menu-title mt-4">Top Authors</li>
