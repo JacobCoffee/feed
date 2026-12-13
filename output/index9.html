@@ -53,667 +53,6 @@
         <div class="bg-primary text-primary-content p-4 rounded-t-2xl">
           
           <h2 class="card-title text-xl font-bold text-white">
-            <a href="https://lucumr.pocoo.org/2026/9/29/deser/" class="hover:underline"
-              >Deser: Rethinking Rust Serialization</a
-            >
-          </h2>
-          
-        </div>
-
-        <!-- Content Section -->
-        <div class="p-4 flex-grow overflow-hidden">
-          <p class="text-base-content">
-            <p><a href="https://serde.rs/">Serde</a> is an amazing serialization library for Rust and it
-has been a huge reason why I felt productive with it for years.  However already
-while at Sentry I got quite frustrated with some of the limitations with it but
-actually replacing Serde is tricky because of the might that it has in the
-ecosystem.  Also because it&#8217;s quite hard to actually do better without also
-making some potentially painful compromises.</p>
-<p>Here are three examples of Serde corner cases that show poor interactions of
-Serde features or unexpected limitations:</p>
-<details>A number that is a map
-<p>An internally tagged enum, with <code>serde_json</code>&#8216;s <code>arbitrary_precision</code> feature
-turned on:</p>
-<div class="highlight"><pre><span></span><span class="cp">#[derive(Deserialize)]</span>
-<span class="cp">#[serde(tag = </span><span class="s">&quot;type&quot;</span><span class="cp">)]</span>
-<span class="k">enum</span><span class="w"> </span><span class="nc">Shape</span><span class="w"> </span><span class="p">{</span>
-<span class="w">    </span><span class="n">Circle</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="n">radius</span><span class="p">:</span><span class="w"> </span><span class="kt">f64</span><span class="w"> </span><span class="p">},</span>
-<span class="p">}</span>
-
-<span class="n">serde_json</span><span class="p">::</span><span class="n">from_str</span><span class="p">::</span><span class="o">&lt;</span><span class="n">Shape</span><span class="o">&gt;</span><span class="p">(</span><span class="s">r#&quot;{&quot;type&quot;: &quot;Circle&quot;, &quot;radius&quot;: 1.5}&quot;#</span><span class="p">)</span>
-<span class="c1">// error: invalid type: map, expected f64</span>
-</pre></div>
-<p>Serde&#8217;s data model has no place for arbitrary precision numbers, so <code>serde_json</code>
-uses in-band signalling with a map with a magic key.  The enum has to buffer the
-fields until it has seen the tag, and the buffer does not know about the magic
-key.  Because Cargo features are unified, it&#8217;s enough for any crate in your
-dependency graph to turn the feature on.</p>
-</details>
-<details>Flattening breaks integer keys
-<div class="highlight"><pre><span></span><span class="cp">#[derive(Deserialize)]</span>
-<span class="k">struct</span><span class="w"> </span><span class="nc">Stats</span><span class="w"> </span><span class="p">{</span>
-<span class="w">    </span><span class="n">scores</span><span class="p">:</span><span class="w"> </span><span class="nc">HashMap</span><span class="o">&lt;</span><span class="kt">u32</span><span class="p">,</span><span class="w"> </span><span class="kt">u32</span><span class="o">&gt;</span><span class="p">,</span>
-<span class="p">}</span>
-
-<span class="cp">#[derive(Deserialize)]</span>
-<span class="k">struct</span><span class="w"> </span><span class="nc">Report</span><span class="w"> </span><span class="p">{</span>
-<span class="w">    </span><span class="n">name</span><span class="p">:</span><span class="w"> </span><span class="nb">String</span><span class="p">,</span>
-<span class="w">    </span><span class="cp">#[serde(flatten)]</span>
-<span class="w">    </span><span class="n">stats</span><span class="p">:</span><span class="w"> </span><span class="nc">Stats</span><span class="p">,</span>
-<span class="p">}</span>
-
-<span class="n">serde_json</span><span class="p">::</span><span class="n">from_str</span><span class="p">::</span><span class="o">&lt;</span><span class="n">Report</span><span class="o">&gt;</span><span class="p">(</span><span class="s">r#&quot;{&quot;name&quot;: &quot;x&quot;, &quot;scores&quot;: {&quot;42&quot;: 23}}&quot;#</span><span class="p">)</span>
-<span class="c1">// error: invalid type: string &quot;42&quot;, expected u32 at line 1 column 35</span>
-</pre></div>
-<p><code>Stats</code> on its own parses <code>{&quot;scores&quot;: {&quot;42&quot;: 23}}</code> just fine.  JSON keys are
-always strings, and <code>serde_json</code> only turns them into integers if the type asks
-for one.  However once <code>flatten</code> buffers the value, <code>&quot;42&quot;</code> is just a string.
-The error also points at the end of the document rather than at the key.</p>
-</details>
-<details>Adapters do not compose
-<div class="highlight"><pre><span></span><span class="k">fn</span><span class="w"> </span><span class="nf">from_hex</span><span class="o">&lt;'</span><span class="na">de</span><span class="p">,</span><span class="w"> </span><span class="n">D</span><span class="p">:</span><span class="w"> </span><span class="nc">Deserializer</span><span class="o">&lt;'</span><span class="na">de</span><span class="o">&gt;&gt;</span><span class="p">(</span><span class="n">d</span><span class="p">:</span><span class="w"> </span><span class="nc">D</span><span class="p">)</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="nb">Result</span><span class="o">&lt;</span><span class="kt">u32</span><span class="p">,</span><span class="w"> </span><span class="n">D</span><span class="p">::</span><span class="n">Error</span><span class="o">&gt;</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="o">..</span><span class="p">.</span><span class="w"> </span><span class="p">}</span>
-
-<span class="cp">#[derive(Deserialize)]</span>
-<span class="k">struct</span><span class="w"> </span><span class="nc">Theme</span><span class="w"> </span><span class="p">{</span>
-<span class="w">    </span><span class="cp">#[serde(deserialize_with = </span><span class="s">&quot;from_hex&quot;</span><span class="cp">)]</span>
-<span class="w">    </span><span class="n">primary</span><span class="p">:</span><span class="w"> </span><span class="kt">u32</span><span class="p">,</span>
-<span class="w">    </span><span class="cp">#[serde(deserialize_with = </span><span class="s">&quot;from_hex&quot;</span><span class="cp">)]</span>
-<span class="w">    </span><span class="n">accent</span><span class="p">:</span><span class="w"> </span><span class="nb">Option</span><span class="o">&lt;</span><span class="kt">u32</span><span class="o">&gt;</span><span class="p">,</span>
-<span class="p">}</span>
-
-<span class="c1">//error[E0308]: `?` operator has incompatible types</span>
-<span class="c1">//  |</span>
-<span class="c1">//  |     #[serde(deserialize_with = &quot;from_hex&quot;)]</span>
-<span class="c1">//  |                                ^^^^^^^^^^ expected `Option&lt;u32&gt;`, found `u32`</span>
-<span class="c1">//  |</span>
-<span class="c1">//help: try wrapping the expression in `Some`</span>
-<span class="c1">//  |</span>
-<span class="c1">//  |     #[serde(deserialize_with = Some(&quot;from_hex&quot;))]</span>
-<span class="c1">//  |                                +++++          +</span>
-</pre></div>
-<p>A function cannot be passed as a type parameter, so there is no way to apply
-<code>from_hex</code> to the inside of an <code>Option</code>, a <code>Vec</code> or a map.  You write another
-function for every wrapper, and once you have <code>from_opt_hex</code> the field is no
-longer optional unless you also remember to add <code>#[serde(default)]</code>.</p>
-</details>
-<p>None of these are bugs that are easy to fix in Serde.  They fall out of its
-design, and that design is protected by Serde&#8217;s stability guarantees.</p>
-<p>Back in 2022 I started an experiment called
-<a href="https://github.com/mitsuhiko/deser">Deser</a>.  It&#8217;s a serialization library for
-Rust that takes the user experience of <a href="https://serde.rs/">Serde</a> and puts it on
-top of a completely different architecture inspired by
-<a href="https://github.com/dtolnay/miniserde">miniserde</a>.  I never really finished it
-and it sat around for a few years.  I picked it back up, and it has now reached
-a point where I think it&#8217;s worth looking at.  Even just to inspire others to
-see if they want to explore the space.</p>
-<h2>The Name And Idea</h2>
-<p>The name is Serde with its two halves swapped.  Deser is Serde but the other way
-around.  In Serde, a type drives the deserialization process: a <code>Deserialize</code>
-impl asks the deserializer for the kind of value it expects, the format calls
-back into a visitor.  Every nested value is handled by recursion which makes
-Serde deserialization inherently grow the stack with each level of nesting.</p>
-<p>Deser on the other hand turns this around and the format tells the type of the
-next value and pushes events into a sink.  When a sink hits the start of a
-nested value, it doesn&#8217;t call into it but hands back a new sink to a driver,
-which keeps all state on the heap (in fact, in an arena).  On the way out,
-emitters return their nested values instead of recursing into them.</p>
-<p>That also means that Deser cannot support formats like protobuf that are not
-self describing.  They are in fact quite intentionally left out of the design
-entirely.  Which is one way to say: if you want to &#8220;fix&#8221; Serde, you need to
-make some other compromises.</p>
-<p>Most of the reasons for Deser&#8217;s ideas go back to <a href="https://github.com/getsentry/relay">Sentry
-Relay</a>, which processes enormous amounts of
-untrusted JSON.  Over the years when I was at Sentry we ran into the same set of
-problems again and again, and many of them are not really bugs in Serde but
-consequences of its design.  Serde&#8217;s stability guarantees mean that a lot of
-them cannot be fixed without breaking every format and every hand written
-implementation.  Most of these problems come from three decisions:</p>
-<ol>
-<li>
-<p><strong>One set of traits for all formats.</strong>  Serde serves both self describing
-formats (JSON, YAML, TOML, …) and formats where the reader has to know the
-type upfront (postcard, bincode, protobuf, …).  That is incredibly useful,
-but it means that some features only work with some formats, and you find out
-at runtime.  In case of Serde it also has some odd wrinkles where a derived
-struct quietly accepts an array in place of an object in JSON for instance.</p>
-</li>
-<li>
-<p><strong>A fixed data model that loses information when buffering.</strong>  Internally
-tagged enums, untagged enums and <code>flatten</code> need to buffer values before
-they know what to do with them.  The buffer can&#8217;t hold everything the format
-knew, errors lose their location and extensions to the ecosystem rely on
-in-band signalling to express things such as arbitrary precision numbers.</p>
-</li>
-<li>
-<p><strong>Recursion on the call stack.</strong>  Every level of nesting uses stack space.
-Formats protect against this with a recursion limit, but the moment you go
-through a code path that doesn&#8217;t have one (writing, dynamic values), deeply
-nested data can take down your process.  It also means that a
-deserialization cannot be paused while you wait for more input.</p>
-</li>
-</ol>
-<p>Many of the corresponding Serde issues have been open for years, and I wrote
-about <a href="/2021/11/14/abusing-serde/">abusing Serde</a> before.  People have tried
-different angles on this over the years.  Some went minimal and dropped most
-features to get fast compiles and no recursion.  dtolnay&#8217;s own
-<a href="https://github.com/dtolnay/miniserde">miniserde</a> is the best example of that,
-and deser&#8217;s trait design was originally modelled after it.  Other recent
-attempts went for runtime reflection, or for a new data model with a focus on
-binary formats.</p>
-<p>If you want to read up on all of the collected challenges with Serde&#8217;s design,
-I maintain <a href="https://github.com/mitsuhiko/deser/blob/main/SERDE.md">a lengthy list here</a>.</p>
-<h2>Dethroning Serde</h2>
-<p>First of all I don&#8217;t think it&#8217;s likely that one can replace Serde.  <a href="https://smallcultfollowing.com/babysteps/blog/2022/04/17/coherence-and-crate-level-where-clauses/">The orphan
-rule</a>
-entrenches Serde incredibly well in the ecosystem.  But some things are within
-the reach of a crate author&#8217;s control.  In case of Deser it&#8217;s completeness.</p>
-<p>Deser today implements all important self describing formats from YAML, JSON,
-TOML, CBOR, JSON5 and the likes, but also XML and plist to really close the gap.
-XML in particular is something Serde has declined to support, and it shows
-(more on that below).  At the very least format support should not be the
-reason not to use Deser.</p>
-<p>The second problem usually is that actually solving Serde&#8217;s issues comes at a
-significant cost in compile time and/or runtime performance.  Deser is no
-different.  While Deser&#8217;s compile times are a bit better than Serde&#8217;s, the
-binary bloat is quite a bit worse and the runtime performance is mixed.  It&#8217;s
-roughly comparable if you look at the numbers but depending on the format
-structure you are losing significantly from some of the tradeoffs.</p>
-<p>That said, it&#8217;s now in a state where it&#8217;s at least in principle a drop-in
-replacement where the tradeoffs might work well for users.</p>
-<h2>Deser&#8217;s Design</h2>
-<p>Deser does not try to be significantly different than Serde on the surface
-level.  For most uses you derive <code>Serialize</code> and <code>Deserialize</code> and then start
-using it with your format implementing crate of choice.  Most attributes are
-very similar, though they are taking Rust expressions instead of strings.</p>
-<div class="highlight"><pre><span></span><span class="k">use</span><span class="w"> </span><span class="n">deser</span><span class="p">::{</span><span class="n">Serialize</span><span class="p">,</span><span class="w"> </span><span class="n">Deserialize</span><span class="p">};</span>
-
-<span class="cp">#[derive(Debug, Serialize, Deserialize)]</span>
-<span class="cp">#[deser(rename_all = </span><span class="s">&quot;camelCase&quot;</span><span class="cp">)]</span>
-<span class="k">pub</span><span class="w"> </span><span class="k">struct</span><span class="w"> </span><span class="nc">Account</span><span class="w"> </span><span class="p">{</span>
-<span class="w">    </span><span class="n">id</span><span class="p">:</span><span class="w"> </span><span class="kt">u64</span><span class="p">,</span>
-<span class="w">    </span><span class="n">account_holder</span><span class="p">:</span><span class="w"> </span><span class="nb">String</span><span class="p">,</span>
-<span class="w">    </span><span class="cp">#[deser(default)]</span>
-<span class="w">    </span><span class="n">is_deactivated</span><span class="p">:</span><span class="w"> </span><span class="kt">bool</span><span class="p">,</span>
-<span class="p">}</span>
-
-<span class="kd">let</span><span class="w"> </span><span class="n">account</span><span class="p">:</span><span class="w"> </span><span class="nc">Account</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">deser_json</span><span class="p">::</span><span class="n">from_str</span><span class="p">(</span><span class="n">json</span><span class="p">)</span><span class="o">?</span><span class="p">;</span>
-</pre></div>
-<p>The difference in the design would become more apparent if you implement a
-serializer or deserializer yourself.  Instead of visitors that call into each
-other recursively, deserializing a type creates a
-<em>sink</em> which receives events that are directly emitted by the parser, and
-<em>serializing produces emitters</em> that hand out values.  Nested sinks and emitters
-are handed back to a driver, which keeps them on the heap.  This design, which is
-entirely stolen from miniserde, gives some interesting consequences:</p>
-<ul>
-<li><strong>No stack overflows.</strong>  You can arbitrarily nest structures without issues.
-For untrusted input you set limits with a layer, and you pick the number
-that you are comfortable with, which is independent of your stack space.</li>
-<li><strong>Suspendable.</strong>  Because the state lives in the driver, a deserialization
-can be fed input as it arrives.  It&#8217;s also <code>Send</code>, so it can move between
-threads while you wait on IO which makes it much nicer to use with tokio.
-Formats like JSON, CBOR and MessagePack can be parsed as a stream if you
-so desire.</li>
-<li><strong>An extensible data model.</strong>  The core data model is small and made of atoms,
-maps and sequences.  For all else, there are extension values (<code>DateTime</code>,
-<code>Uuid</code>, etc.) that also all carry a fallback for formats that don&#8217;t understand
-them.  Unlike Serde this means it does not rely on in-band signalling of
-objects with magic keys to smuggle values through.</li>
-<li><strong>Lossless buffering.</strong>  When a value has to be buffered (for instance because
-the tag of an internally tagged enum comes last), Deser records the events
-together with everything the format knew about them.  Protocol specific
-extension types or error locations all survive.</li>
-<li><strong>Layers</strong> are a middleware system that sit between the format and your types
-and can track things like paths, enforce safety limits, rename keys or redact
-values without having to touch specific code paths.</li>
-<li><strong>Native flattening</strong> that doesn&#8217;t buffer at all.</li>
-</ul>
-<p>On top of that are a lot of things that I just wanted to have:</p>
-<ul>
-<li>Allow enum tags to be of any type, not just strings</li>
-<li>Adapters that compose (<code>as = Option&lt;Vec&lt;DisplayFromStr&gt;&gt;</code>)</li>
-<li>Enabling validation as an adapter</li>
-<li>derive attributes that are real Rust expressions instead of strings</li>
-<li>bytes as a core functionality in the data model</li>
-<li>duplicate keys rejected by default and errors that point at the problem</li>
-</ul>
-<p>Here is a small configuration type that shows a few of these together:</p>
-<div class="highlight"><pre><span></span><span class="k">use</span><span class="w"> </span><span class="n">deser</span><span class="p">::</span><span class="n">adapters</span><span class="p">::</span><span class="n">DisplayFromStr</span><span class="p">;</span>
-<span class="k">use</span><span class="w"> </span><span class="n">deser</span><span class="p">::</span><span class="n">de</span><span class="p">::</span><span class="n">Recording</span><span class="p">;</span>
-<span class="k">use</span><span class="w"> </span><span class="n">deser</span><span class="p">::{</span><span class="n">Deserialize</span><span class="p">,</span><span class="w"> </span><span class="n">Serialize</span><span class="p">};</span>
-<span class="k">use</span><span class="w"> </span><span class="n">deser_encoding</span><span class="p">::</span><span class="n">Hex</span><span class="p">;</span>
-<span class="k">use</span><span class="w"> </span><span class="n">deser_validate</span><span class="p">::{</span><span class="n">Check</span><span class="p">,</span><span class="w"> </span><span class="n">NonEmpty</span><span class="p">,</span><span class="w"> </span><span class="n">Range</span><span class="p">};</span>
-<span class="k">use</span><span class="w"> </span><span class="n">ipnet</span><span class="p">::</span><span class="n">IpNet</span><span class="p">;</span>
-
-<span class="cp">#[derive(Debug, Serialize, Deserialize)]</span>
-<span class="k">pub</span><span class="w"> </span><span class="k">struct</span><span class="w"> </span><span class="nc">Config</span><span class="w"> </span><span class="p">{</span>
-<span class="w">    </span><span class="c1">// at least one 256-bit key, each written as hex</span>
-<span class="w">    </span><span class="cp">#[deser(as = Check&lt;NonEmpty, Vec&lt;Hex&gt;&gt;)]</span>
-<span class="w">    </span><span class="n">secret_keys</span><span class="p">:</span><span class="w"> </span><span class="nb">Vec</span><span class="o">&lt;</span><span class="p">[</span><span class="kt">u8</span><span class="p">;</span><span class="w"> </span><span class="mi">32</span><span class="p">]</span><span class="o">&gt;</span><span class="p">,</span>
-<span class="w">    </span><span class="c1">// `IpNet` knows nothing about deser, but has `FromStr` and `Display`</span>
-<span class="w">    </span><span class="cp">#[deser(as = Option&lt;Vec&lt;DisplayFromStr&gt;&gt;)]</span>
-<span class="w">    </span><span class="n">allowed_networks</span><span class="p">:</span><span class="w"> </span><span class="nb">Option</span><span class="o">&lt;</span><span class="nb">Vec</span><span class="o">&lt;</span><span class="n">IpNet</span><span class="o">&gt;&gt;</span><span class="p">,</span>
-<span class="w">    </span><span class="n">listeners</span><span class="p">:</span><span class="w"> </span><span class="nb">Vec</span><span class="o">&lt;</span><span class="n">Listener</span><span class="o">&gt;</span><span class="p">,</span>
-<span class="p">}</span>
-
-<span class="cp">#[derive(Debug, Serialize, Deserialize)]</span>
-<span class="cp">#[deser(tag = </span><span class="s">&quot;type&quot;</span><span class="cp">, rename_all = </span><span class="s">&quot;snake_case&quot;</span><span class="cp">)]</span>
-<span class="k">pub</span><span class="w"> </span><span class="k">enum</span><span class="w"> </span><span class="nc">Listener</span><span class="w"> </span><span class="p">{</span>
-<span class="w">    </span><span class="n">Unix</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="n">path</span><span class="p">:</span><span class="w"> </span><span class="nc">PathBuf</span><span class="w"> </span><span class="p">},</span>
-<span class="w">    </span><span class="n">Tcp</span><span class="w"> </span><span class="p">{</span>
-<span class="w">        </span><span class="n">host</span><span class="p">:</span><span class="w"> </span><span class="nc">IpAddr</span><span class="p">,</span>
-<span class="w">        </span><span class="cp">#[deser(as = Check&lt;Range&lt;1, 65535&gt;&gt;)]</span>
-<span class="w">        </span><span class="n">port</span><span class="p">:</span><span class="w"> </span><span class="kt">u16</span><span class="p">,</span>
-<span class="w">    </span><span class="p">},</span>
-<span class="w">    </span><span class="c1">// types this version does not know are kept and written back</span>
-<span class="w">    </span><span class="cp">#[deser(other)]</span>
-<span class="w">    </span><span class="n">Other</span><span class="p">(</span><span class="cp">#[deser(tag)]</span><span class="w"> </span><span class="nb">String</span><span class="p">,</span><span class="w"> </span><span class="n">Recording</span><span class="p">),</span>
-<span class="p">}</span>
-</pre></div>
-<p>Adapters are types, so <code>Hex</code> can go inside a <code>Vec</code>, and <code>DisplayFromStr</code> inside
-a <code>Vec</code> inside an <code>Option</code>.  Validators are adapters too, so
-<code>Check&lt;NonEmpty, Vec&lt;Hex&gt;&gt;</code> decodes the keys and then checks that there is at
-least one.  The catch-all variant keeps the tag and a recording of everything
-else in case someone wants to process it later.</p>
-<p>Errors are something I care a lot about, so here is what happens when a value
-is wrong:</p>
-<div class="highlight"><pre><span></span><span class="n">secret_keys</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[</span><span class="s2">&quot;9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08&quot;</span><span class="p">]</span>
-<span class="n">allowed_networks</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[</span><span class="s2">&quot;10.0.0.0/8&quot;</span><span class="p">,</span><span class="w"> </span><span class="s2">&quot;fd00::/8&quot;</span><span class="p">]</span>
-
-<span class="k">[[listeners]]</span>
-<span class="n">type</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">&quot;unix&quot;</span>
-<span class="n">path</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">&quot;/run/app.sock&quot;</span>
-
-<span class="k">[[listeners]]</span>
-<span class="n">host</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">&quot;127.0.0.1&quot;</span>
-<span class="n">port</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">0</span>
-<span class="n">type</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">&quot;tcp&quot;</span>
-
-<span class="k">[[listeners]]</span>
-<span class="n">type</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">&quot;quic&quot;</span>
-<span class="n">host</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">&quot;::1&quot;</span>
-<span class="n">alpn</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[</span><span class="s2">&quot;h3&quot;</span><span class="p">]</span>
-</pre></div>
-<div class="highlight"><pre><span></span><span class="kd">let</span><span class="w"> </span><span class="n">config</span><span class="p">:</span><span class="w"> </span><span class="nc">Config</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">deser_toml</span><span class="p">::</span><span class="n">Deserializer</span><span class="p">::</span><span class="n">from_str</span><span class="p">(</span><span class="n">input</span><span class="p">)</span>
-<span class="w">    </span><span class="p">.</span><span class="n">deserialize_with</span><span class="p">(</span><span class="o">|</span><span class="n">driver</span><span class="o">|</span><span class="w"> </span><span class="n">driver</span><span class="p">.</span><span class="n">push_layer</span><span class="p">(</span><span class="n">PathLayer</span><span class="p">::</span><span class="n">new</span><span class="p">()))</span><span class="o">?</span><span class="p">;</span>
-</pre></div>
-<p>Note that here the tag of the internally tagged enum comes last which means that
-the values have to be buffered until the tag is known.  In Serde this is tricky
-and we would lose the location if we used some tricks to add it.  With Deser
-however, with the path layer enabled Deser you where in the structure the
-problem is:</p>
-<div class="highlight"><pre><span></span>Unexpected: invalid value: must be between 1 and 65535 at line 10 column 8 (path: listeners[1].port)
-</pre></div>
-<h2>Deser Meta Data</h2>
-<p>Deser really wants to be extensible, and XML is a more extreme example of the
-differences between Deser and Serde.  Here is an Atom entry that mixes in Dublin
-Core for the authors:</p>
-<div class="highlight"><pre><span></span><span class="k">use</span><span class="w"> </span><span class="n">chrono</span><span class="p">::{</span><span class="n">DateTime</span><span class="p">,</span><span class="w"> </span><span class="n">Utc</span><span class="p">};</span>
-<span class="k">use</span><span class="w"> </span><span class="n">deser</span><span class="p">::</span><span class="n">Deserialize</span><span class="p">;</span>
-<span class="k">use</span><span class="w"> </span><span class="n">deser_value</span><span class="p">::</span><span class="n">Value</span><span class="p">;</span>
-<span class="k">use</span><span class="w"> </span><span class="n">deser_xml</span><span class="p">::</span><span class="n">DeserializerConfig</span><span class="p">;</span>
-
-<span class="n">deser_xml</span><span class="p">::</span><span class="n">namespace</span><span class="o">!</span><span class="p">(</span>
-<span class="w">    </span><span class="n">atom</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s">&quot;http://www.w3.org/2005/Atom&quot;</span><span class="p">,</span>
-<span class="w">    </span><span class="n">dc</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s">&quot;http://purl.org/dc/elements/1.1/&quot;</span><span class="p">,</span>
-<span class="p">);</span>
-
-<span class="cp">#[derive(Debug, Deserialize)]</span>
-<span class="k">struct</span><span class="w"> </span><span class="nc">Entry</span><span class="w"> </span><span class="p">{</span>
-<span class="w">    </span><span class="cp">#[deser(rename = atom!(</span><span class="s">&quot;title&quot;</span><span class="cp">))]</span>
-<span class="w">    </span><span class="n">title</span><span class="p">:</span><span class="w"> </span><span class="nb">String</span><span class="p">,</span>
-<span class="w">    </span><span class="cp">#[deser(rename = dc!(</span><span class="s">&quot;creator&quot;</span><span class="cp">))]</span>
-<span class="w">    </span><span class="n">creators</span><span class="p">:</span><span class="w"> </span><span class="nb">Vec</span><span class="o">&lt;</span><span class="nb">String</span><span class="o">&gt;</span><span class="p">,</span>
-<span class="w">    </span><span class="cp">#[deser(rename = atom!(</span><span class="s">&quot;updated&quot;</span><span class="cp">))]</span>
-<span class="w">    </span><span class="n">updated</span><span class="p">:</span><span class="w"> </span><span class="nc">DateTime</span><span class="o">&lt;</span><span class="n">Utc</span><span class="o">&gt;</span><span class="p">,</span>
-<span class="p">}</span>
-
-<span class="c1">// entries we understand, and everything else is kept as it is</span>
-<span class="cp">#[derive(Debug, Deserialize)]</span>
-<span class="cp">#[deser(untagged)]</span>
-<span class="k">enum</span><span class="w"> </span><span class="nc">Item</span><span class="w"> </span><span class="p">{</span>
-<span class="w">    </span><span class="n">Entry</span><span class="p">(</span><span class="n">Entry</span><span class="p">),</span>
-<span class="w">    </span><span class="n">Other</span><span class="p">(</span><span class="n">Value</span><span class="p">),</span>
-<span class="p">}</span>
-
-<span class="kd">let</span><span class="w"> </span><span class="n">item</span><span class="p">:</span><span class="w"> </span><span class="nc">Item</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">DeserializerConfig</span><span class="p">::</span><span class="n">new</span><span class="p">()</span>
-<span class="w">    </span><span class="p">.</span><span class="n">resolve_namespaces</span><span class="p">(</span><span class="kc">true</span><span class="p">)</span>
-<span class="w">    </span><span class="p">.</span><span class="n">from_str</span><span class="p">(</span><span class="s">r#&quot;</span>
-<span class="s">        &lt;entry xmlns=&quot;http://www.w3.org/2005/Atom&quot;</span>
-<span class="s">               xmlns:d=&quot;http://purl.org/dc/elements/1.1/&quot;&gt;</span>
-<span class="s">          &lt;title&gt;Deser&lt;/title&gt;</span>
-<span class="s">          &lt;d:creator&gt;John&lt;/d:creator&gt;</span>
-<span class="s">          &lt;updated&gt;2026-09-29T21:00:00Z&lt;/updated&gt;</span>
-<span class="s">          &lt;d:creator&gt;Jane&lt;/d:creator&gt;</span>
-<span class="s">        &lt;/entry&gt;</span>
-<span class="s">    &quot;#</span><span class="p">)</span><span class="o">?</span><span class="p">;</span>
-</pre></div>
-<p>XML uses namespaces which means that names need to be matched by their namespace,
-not by the prefix the document happens to use.  Here the document says <code>d:</code> and
-the type says <code>dc!</code>.  <code>atom!(&quot;title&quot;)</code> is just the string
-<code>{http://www.w3.org/2005/Atom}title</code>, which works because attributes are
-expressions.  The two creators are collected into one <code>Vec</code> even though there is
-another element between them, and the text of <code>updated</code> goes straight into a
-<code>chrono</code> datetime.  Because the enum is untagged, the entry has to be buffered
-before a variant is picked, and deser&#8217;s buffer keeps both creators.  So the
-result is an <code>Entry</code> with John and Jane.</p>
-<p>quick-xml, the most popular XML crate for Serde, drops the prefixes and ignores
-namespaces entirely, so a <code>&lt;x:title&gt;</code> from some other namespace is happily
-accepted as the title of the entry.  The split list part though is considerably
-worse.  A plain <code>Entry</code> fails with a duplicate field error for <code>creator</code>, unless
-you turn on the <code>overlapped-lists</code> feature (which, remember, is a global
-additive flag that any crate could set).  That feature makes quick-xml read
-ahead to the end of the element and buffer everything in between, without a
-limit unless you set one.</p>
-<p>But the feature only helps when quick-xml is hooked up to the struct directly
-and no buffering is taking place.  Wrap the struct in the untagged enum and
-Serde buffers the entry itself.  Read from that buffer, <code>Entry</code> sees <code>creator</code>
-twice and fails again.  The fallback is a map, which keeps only the last
-<code>creator</code>, and there is no error.  With or without the feature you get this:</p>
-<div class="highlight"><pre><span></span><span class="n">Other</span><span class="p">({</span><span class="s">&quot;creator&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="s">&quot;$text&quot;</span><span class="p">:</span><span class="w"> </span><span class="s">&quot;Jane&quot;</span><span class="p">},</span><span class="w"> </span><span class="s">&quot;title&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="s">&quot;$text&quot;</span><span class="p">:</span><span class="w"> </span><span class="s">&quot;Deser&quot;</span><span class="p">},</span><span class="w"> </span><span class="o">..</span><span class="p">.})</span>
-</pre></div>
-<p>Notice how John is gone.</p>
-<p>Format specific extension types such as TOML datetimes are another case.  TOML
-has them natively, Serde&#8217;s data model does not, so the <code>toml</code> crate passes them
-on as a map with a magic key.  In Deser a datetime is an extension value, which
-formats that know it keep and all others write as a string:</p>
-<div class="highlight"><pre><span></span><span class="kd">let</span><span class="w"> </span><span class="n">value</span><span class="p">:</span><span class="w"> </span><span class="nc">Value</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">deser_toml</span><span class="p">::</span><span class="n">from_str</span><span class="p">(</span><span class="s">&quot;released = 2026-09-29T21:00:00+02:00&quot;</span><span class="p">)</span><span class="o">?</span><span class="p">;</span>
-
-<span class="n">deser_json</span><span class="p">::</span><span class="n">to_string</span><span class="p">(</span><span class="o">&amp;</span><span class="n">value</span><span class="p">)</span><span class="o">?</span><span class="p">;</span>
-<span class="c1">// {&quot;released&quot;:&quot;2026-09-29T21:00:00+02:00&quot;}</span>
-<span class="n">deser_toml</span><span class="p">::</span><span class="n">to_string</span><span class="p">(</span><span class="o">&amp;</span><span class="n">value</span><span class="p">)</span><span class="o">?</span><span class="p">;</span>
-<span class="c1">// released = 2026-09-29T21:00:00+02:00</span>
-</pre></div>
-<p>The same with <code>serde_json::Value</code> gives you
-<code>{&quot;released&quot;:{&quot;$__toml_private_datetime&quot;:&quot;2026-09-29T21:00:00+02:00&quot;}}</code>, and
-reading the value into a <code>chrono::DateTime</code> fails outright with <code>invalid type: map, expected an RFC 3339 formatted date and time string</code>.</p>
-<h2>The Cost</h2>
-<p>So now that you know Deser is at least in theory cool, at what cost?</p>
-<p>It is not free.  The design relies on dynamic dispatch and on sinks and emitters
-that live on the heap, and that has considerable runtime overhead.  In my own
-measurements for JSON, Deser reads somewhere between 33% faster and 60% slower
-than <code>serde_json depending</code> on the data.  On average it&#8217;s about 10% slower for
-reading.  Writes are between three times as fast and 70% slower and a wash on
-average.  For YAML and TOML it&#8217;s noticeably faster than the Serde based crates,
-but that is more about the format implementations than the architecture.</p>
-<p>Compile times slightly are better, but not dramatically so.  Because it doesn&#8217;t
-monomorphize everything, release builds of derived code are about 2.3 times as
-fast as with Serde and that get a tiny bit better in practice for your own code
-as less recompilation is necessary.</p>
-<p>To make Deser&#8217;s design work at all, it also uses <code>unsafe</code> internally.  Most of
-this is to keep the chain of borrowed sinks on the heap.  I feel like this is
-fine in the days of Miri and agents, but I know it makes some folks uneasy.</p>
-<p>And well, the biggest cost is that it&#8217;s just not Serde.</p>
-<h2>How Much Is There?</h2>
-<p>Quite a lot actually which might be surprising.  In addition to the core
-there is support for <a href="https://github.com/mitsuhiko/deser/tree/main/deser-derive">derive</a>.</p>
-<p>It supports all flavorts of JSON you can think of:
-<a href="https://github.com/mitsuhiko/deser/tree/main/deser-json">JSON</a>,
-<a href="https://github.com/mitsuhiko/deser/tree/main/deser-jsonc">JSONC</a>,
-<a href="https://github.com/mitsuhiko/deser/tree/main/deser-json5">JSON5</a> and
-<a href="https://github.com/mitsuhiko/deser/tree/main/deser-hj">HJSON</a>.  (Fun fact here:
-they are all generated out of <a href="https://github.com/mitsuhiko/deser/tree/main/deser-template-json">one shared parser template</a>)
-For binary handling it supports
-<a href="https://github.com/mitsuhiko/deser/tree/main/deser-cbor">CBOR</a> and
-<a href="https://github.com/mitsuhiko/deser/tree/main/deser-msgpack">MessagePack</a>.
-Additionally it does
-<a href="https://github.com/mitsuhiko/deser/tree/main/deser-yaml">YAML</a> 1.1 and 1.2,
-<a href="https://github.com/mitsuhiko/deser/tree/main/deser-toml">TOML</a>,
-<a href="https://github.com/mitsuhiko/deser/tree/main/deser-xml">XML</a> and all three
-flavors of Apple&#8217;s <a href="https://github.com/mitsuhiko/deser/tree/main/deser-plist">plist</a>
-as well as <a href="https://github.com/mitsuhiko/deser/tree/main/deser-csv">CSV/TSV</a>,
-<a href="https://github.com/mitsuhiko/deser/tree/main/deser-urlencoded">urlencoded data</a> and
-<a href="https://github.com/mitsuhiko/deser/tree/main/deser-env">environment variables</a>.
-For more crazy contraptions you can
-<a href="https://github.com/mitsuhiko/deser/tree/main/deser-path">attach path info</a> or
-<a href="https://github.com/mitsuhiko/deser/tree/main/deser-location">capture location data</a>
-as well as support for
-<a href="https://github.com/mitsuhiko/deser/tree/main/deser-debug">debug printing</a>.
-You can perform <a href="https://github.com/mitsuhiko/deser/tree/main/deser-validate">validation</a>
-as you parse, opt into different
-<a href="https://github.com/mitsuhiko/deser/tree/main/deser-encoding">binary encodings</a>
-in addition to base64, you can
-<a href="https://github.com/mitsuhiko/deser/tree/main/deser-serde">bridge to serde</a> or
-capture
-<a href="https://github.com/mitsuhiko/deser/tree/main/deser-value">dynamic values</a>,
-<a href="https://github.com/mitsuhiko/deser/tree/main/deser-transcode">transcode</a>
-between formats or hook it up with
-<a href="https://github.com/mitsuhiko/deser/tree/main/deser-tokio">tokio</a>.</p>
-<p>For documentation see <a href="https://docs.rs/deser/latest/deser/">docs.rs/deser</a>
-and the code itself is <a href="https://github.com/mitsuhiko/deser">on GitHub</a> alongside
-<a href="https://github.com/mitsuhiko/deser/tree/main/examples">many examples</a>.</p>
-          </p>
-        </div>
-
-        <!-- Footer Section -->
-        <div class="mt-auto bg-base-200 p-4 rounded-b-2xl">
-          <div class="text-sm text-base-content/70 mb-2">
-            Posted on September 29, 2026 12:00 AM UTC by
-            <a href="http://lucumr.pocoo.org/feed.atom" class="link link-hover text-primary"
-              >Armin Ronacher</a
-            >
-          </div>
-          <a
-            href="https://lucumr.pocoo.org/2026/9/29/deser/"
-            class="btn btn-secondary btn-sm w-full hover:btn-accent transition-colors duration-300"
-          >
-            Read More
-          </a>
-        </div>
-      </div>
-    </div>
-    
-    <div
-      class="card bg-base-100 shadow-xl hover:shadow-2xl transition-shadow duration-300 flex flex-col h-[450px] overflow-hidden"
-    >
-      <div class="card-body p-0 flex flex-col h-full">
-        <!-- Title Section -->
-        <div class="bg-primary text-primary-content p-4 rounded-t-2xl">
-          
-          <h2 class="card-title text-xl font-bold text-white">
-            <a href="https://blog.glyph.im/2026/09/serious-ai-product.html" class="hover:underline"
-              >What Would A Serious AI Product Look Like?</a
-            >
-          </h2>
-          
-        </div>
-
-        <!-- Content Section -->
-        <div class="p-4 flex-grow overflow-hidden">
-          <p class="text-base-content">
-            <p>Every “AI” tool is missing critical features that you would need if
-you wanted to do real work with them.  What would those look like, if they
-existed?</p>
-          </p>
-        </div>
-
-        <!-- Footer Section -->
-        <div class="mt-auto bg-base-200 p-4 rounded-b-2xl">
-          <div class="text-sm text-base-content/70 mb-2">
-            Posted on September 28, 2026 04:27 AM UTC by
-            <a href="http://glyph.twistedmatrix.com/feeds/posts/default" class="link link-hover text-primary"
-              >Glyph Lefkowitz</a
-            >
-          </div>
-          <a
-            href="https://blog.glyph.im/2026/09/serious-ai-product.html"
-            class="btn btn-secondary btn-sm w-full hover:btn-accent transition-colors duration-300"
-          >
-            Read More
-          </a>
-        </div>
-      </div>
-    </div>
-    
-    <div
-      class="card bg-base-100 shadow-xl hover:shadow-2xl transition-shadow duration-300 flex flex-col h-[450px] overflow-hidden"
-    >
-      <div class="card-body p-0 flex flex-col h-full">
-        <!-- Title Section -->
-        <div class="bg-primary text-primary-content p-4 rounded-t-2xl">
-          
-          <h2 class="card-title text-xl font-bold text-white">
-            <a href="https://blog.glyph.im/2026/09/who-is-open-source-about.html" class="hover:underline"
-              >Who Is Open Source About?</a
-            >
-          </h2>
-          
-        </div>
-
-        <!-- Content Section -->
-        <div class="p-4 flex-grow overflow-hidden">
-          <p class="text-base-content">
-            <p>Open source comprises a complex social web of ongoing relationships,
-not a simple one-way “gift” of value from maintainer to user.</p>
-          </p>
-        </div>
-
-        <!-- Footer Section -->
-        <div class="mt-auto bg-base-200 p-4 rounded-b-2xl">
-          <div class="text-sm text-base-content/70 mb-2">
-            Posted on September 25, 2026 12:50 AM UTC by
-            <a href="http://glyph.twistedmatrix.com/feeds/posts/default" class="link link-hover text-primary"
-              >Glyph Lefkowitz</a
-            >
-          </div>
-          <a
-            href="https://blog.glyph.im/2026/09/who-is-open-source-about.html"
-            class="btn btn-secondary btn-sm w-full hover:btn-accent transition-colors duration-300"
-          >
-            Read More
-          </a>
-        </div>
-      </div>
-    </div>
-    
-    <div
-      class="card bg-base-100 shadow-xl hover:shadow-2xl transition-shadow duration-300 flex flex-col h-[450px] overflow-hidden"
-    >
-      <div class="card-body p-0 flex flex-col h-full">
-        <!-- Title Section -->
-        <div class="bg-primary text-primary-content p-4 rounded-t-2xl">
-          
-          <h2 class="card-title text-xl font-bold text-white">
-            <a href="https://pycon.blogspot.com/2026/09/pycon-us-2026-recap-and-recordings.html" class="hover:underline"
-              >PyCon US 2026 Recap and Recordings</a
-            >
-          </h2>
-          
-        </div>
-
-        <!-- Content Section -->
-        <div class="p-4 flex-grow overflow-hidden">
-          <p class="text-base-content">
-            <div>As we close the books on PyCon US 2026, we can’t express enough gratitude to everyone who joined us for our first year in Long Beach, CA, and made our 7 days together a special and unforgettable experience.&nbsp;</div><div><br /></div><div>We had an amazing and diverse group of community members join us for PyCon US 2026, attending from 58 different countries! By the numbers, we welcomed a total attendance of 1,901 Pythonistas to the Long Beach Convention &amp; Entertainment Center. We’re proud of the work we did with all who supported the Python ecosystem and helped make PyCon US 2026 a huge success.</div><br />Check out a full, comprehensive recap of this year’s PyCon US conference here:<span><p dir="ltr" style="line-height: 1.38; margin-bottom: 0pt; margin-top: 0pt;"><br /></p><div><div style="line-height: 1.38; margin-bottom: 0pt; margin-top: 0pt; text-align: center;"><span style="background-color: white; color: #292929; font-family: Arial; font-size: 12pt; font-style: normal; font-variant: normal; font-weight: 400; text-decoration: none; vertical-align: baseline; white-space: pre-wrap;"></span></div></div></span> <div style="line-height: 1.38; margin-bottom: 0pt; margin-top: 0pt; text-align: center;"><span style="background-color: white; color: #292929; font-family: inherit; white-space: pre-wrap;"><br /></span></div><p style="text-align: left;"></p>Are you already missing PyCon US? Check out this highlight reel for key moments, insights, and all the PyCon US 2026 energy:<div><br /><div style="text-align: center;"></div><div style="text-align: center;"><br /></div><div><a href="https://flic.kr/s/aHBqjD5FFA">Find many more photos from PyCon US 2026 on our Flickr account.</a></div><div><br /></div><div>For anyone who couldn’t join us or would like to rewatch any of this year’s fabulous content, all PyCon US 2026 recordings are available on the <a href="https://www.youtube.com/c/pyconus">PyCon US YouTube channel</a>! Be sure to subscribe to our channel for notifications of any new content.</div><div><br /></div><div>We send a huge thank you to all the presenters and speakers for their time, energy, and efforts in providing the wonderful content presented at PyCon US 2026, as well as to our incredible AV team, Altitude C, for their hard work and attention to capturing recordings and providing AV this year.</div><div><br /></div><div>The attendees, volunteers, speakers, staff, and sponsors truly make PyCon US what it is! The work of the Python Software Foundation is only possible with you all. A huge heartfelt thank you to the whole community.</div></div><div><br /></div><div><h2 style="line-height: 1.38; margin-bottom: 0pt; margin-top: 0pt; text-align: left;">Save the Date!</h2><p dir="ltr" style="line-height: 1.38; margin-bottom: 0pt; margin-top: 0pt;"><br /></p><div>We can’t wait to see you all back in Long Beach, California, for PyCon US 2027! Be sure to mark your calendars - we’ll see you there May 12-May 18, 2027!</div><div><br /></div><div>If you’d like to be notified when the CFP opens and when tickets go on sale, you can watch this blog or subscribe to PyCon US News. Until then, if you have any questions or feedback, please reach out to <a href="mailto:pycon-reg@python.org">pycon-reg@python.org</a>.</div></div>
-          </p>
-        </div>
-
-        <!-- Footer Section -->
-        <div class="mt-auto bg-base-200 p-4 rounded-b-2xl">
-          <div class="text-sm text-base-content/70 mb-2">
-            Posted on September 24, 2026 06:38 PM UTC by
-            <a href="http://feeds.feedburner.com/PyCon" class="link link-hover text-primary"
-              >PyCon</a
-            >
-          </div>
-          <a
-            href="https://pycon.blogspot.com/2026/09/pycon-us-2026-recap-and-recordings.html"
-            class="btn btn-secondary btn-sm w-full hover:btn-accent transition-colors duration-300"
-          >
-            Read More
-          </a>
-        </div>
-      </div>
-    </div>
-    
-    <div
-      class="card bg-base-100 shadow-xl hover:shadow-2xl transition-shadow duration-300 flex flex-col h-[450px] overflow-hidden"
-    >
-      <div class="card-body p-0 flex flex-col h-full">
-        <!-- Title Section -->
-        <div class="bg-primary text-primary-content p-4 rounded-t-2xl">
-          
-          <h2 class="card-title text-xl font-bold text-white">
-            <a href="https://www.pythonguis.com/faq/creating-dynamic-textboxes/" class="hover:underline"
-              >Dynamically Adding Rows of Widgets in PyQt6 — How to use QGridLayout to add multiple widgets per row at runtime</a
-            >
-          </h2>
-          
-        </div>
-
-        <!-- Content Section -->
-        <div class="p-4 flex-grow overflow-hidden">
-          <p class="text-base-content">
-            I have a GUI where I dynamically add a QLineEdit for each image a user selects. That part works. But now I want to extend it so that each image gets a <em>row</em> of three text boxes &mdash; one for the filename, one for the width, and one for the height. How do I dynamically add multiple widgets horizontally for each new entry?
-          </p>
-        </div>
-
-        <!-- Footer Section -->
-        <div class="mt-auto bg-base-200 p-4 rounded-b-2xl">
-          <div class="text-sm text-base-content/70 mb-2">
-            Posted on September 23, 2026 06:00 AM UTC by
-            <a href="https://www.pythonguis.com/feeds/all.atom.xml" class="link link-hover text-primary"
-              >Python GUIs</a
-            >
-          </div>
-          <a
-            href="https://www.pythonguis.com/faq/creating-dynamic-textboxes/"
-            class="btn btn-secondary btn-sm w-full hover:btn-accent transition-colors duration-300"
-          >
-            Read More
-          </a>
-        </div>
-      </div>
-    </div>
-    
-    <div
-      class="card bg-base-100 shadow-xl hover:shadow-2xl transition-shadow duration-300 flex flex-col h-[450px] overflow-hidden"
-    >
-      <div class="card-body p-0 flex flex-col h-full">
-        <!-- Title Section -->
-        <div class="bg-primary text-primary-content p-4 rounded-t-2xl">
-          
-          <h2 class="card-title text-xl font-bold text-white">
-            <a href="https://pythonbytes.fm/episodes/show/497/faster-than-light-profiling" class="hover:underline"
-              >#497 Faster than light profiling</a
-            >
-          </h2>
-          
-        </div>
-
-        <!-- Content Section -->
-        <div class="p-4 flex-grow overflow-hidden">
-          <p class="text-base-content">
-            Topics include Tachyon: A sampling profiler ships in Python 3.15's stdlib, Python Workers are now generally available on Cloudflare, Flet 1.0 - build cross-platform apps in Python, and marimo-book: Build static books from marimo notebooks.
-          </p>
-        </div>
-
-        <!-- Footer Section -->
-        <div class="mt-auto bg-base-200 p-4 rounded-b-2xl">
-          <div class="text-sm text-base-content/70 mb-2">
-            Posted on September 23, 2026 03:45 AM UTC by
-            <a href="https://pythonbytes.fm/episodes/rss" class="link link-hover text-primary"
-              >Python Bytes</a
-            >
-          </div>
-          <a
-            href="https://pythonbytes.fm/episodes/show/497/faster-than-light-profiling"
-            class="btn btn-secondary btn-sm w-full hover:btn-accent transition-colors duration-300"
-          >
-            Read More
-          </a>
-        </div>
-      </div>
-    </div>
-    
-    <div
-      class="card bg-base-100 shadow-xl hover:shadow-2xl transition-shadow duration-300 flex flex-col h-[450px] overflow-hidden"
-    >
-      <div class="card-body p-0 flex flex-col h-full">
-        <!-- Title Section -->
-        <div class="bg-primary text-primary-content p-4 rounded-t-2xl">
-          
-          <h2 class="card-title text-xl font-bold text-white">
             <a href="https://blog.scikit-learn.org/team/community-voices-lucy/" class="hover:underline"
               >Community Voices: Interview with Lucy Liu, scikit-learn core maintainer</a
             >
@@ -1069,60 +408,6 @@ The PyPy Team</p>
           </div>
           <a
             href="https://pyfound.blogspot.com/2026/09/announcing-2026-python-packaging.html"
-            class="btn btn-secondary btn-sm w-full hover:btn-accent transition-colors duration-300"
-          >
-            Read More
-          </a>
-        </div>
-      </div>
-    </div>
-    
-    <div
-      class="card bg-base-100 shadow-xl hover:shadow-2xl transition-shadow duration-300 flex flex-col h-[450px] overflow-hidden"
-    >
-      <div class="card-body p-0 flex flex-col h-full">
-        <!-- Title Section -->
-        <div class="bg-primary text-primary-content p-4 rounded-t-2xl">
-          
-          <h2 class="card-title text-xl font-bold text-white">
-            <a href="https://nedbatchelder.com/blog/202609/silence_is_golden_lightning_talk" class="hover:underline"
-              >Silence is golden lightning talk</a
-            >
-          </h2>
-          
-        </div>
-
-        <!-- Content Section -->
-        <div class="p-4 flex-grow overflow-hidden">
-          <p class="text-base-content">
-            <p>This is a lightning talk I did at PyCon US 2026: Silence is Golden. The
-overall message is to leave some quiet time so that reluctant speakers have a
-chance to participate.  I start with a jokey disclaimer because I followed Simon
-Willison who gave an energetic, entertaining, and loud(!) speed-run through a
-year of progress in LLMs:</p><div class="figurep"><span class="aspect aspect-16x9"></span></div><p>I do these talks and blog posts about how to better interact with people, but
-I hope they don&#8217;t come off as too preachy. I have to remind myself to keep these
-ideas top of mind.  I am one of those people who speak easily that I describe in
-the lightning talk. I have to remember to hold back, to leave time and space for
-other people.</p><p>I had the idea for this lightning talk a few years ago at PyCon, while
-watching things going wrong. I was in a room with a few dozen people. The goal
-in the room was to hear from lots of people, but the leader of the discussion
-was a &#8220;speaks easily&#8221; kind of person, and I could see the dynamic of the room
-failing to make space for everyone.</p><p>I was really pleased to be able to extend the time-tested and well-known
-<a href="https://www.ericholscher.com/blog/2017/aug/2/pacman-rule-conferences/" rel="external noopener">Pac-Man Rule</a> from space to time. It made for an
-interesting hook, making the talk more interesting than just a scold.</p><p>It&#8217;s really hard to keep quiet. But it&#8217;s important sometimes.</p>
-          </p>
-        </div>
-
-        <!-- Footer Section -->
-        <div class="mt-auto bg-base-200 p-4 rounded-b-2xl">
-          <div class="text-sm text-base-content/70 mb-2">
-            Posted on September 16, 2026 11:02 PM UTC by
-            <a href="http://nedbatchelder.com/blog/planetpython.xml" class="link link-hover text-primary"
-              >Ned Batchelder</a
-            >
-          </div>
-          <a
-            href="https://nedbatchelder.com/blog/202609/silence_is_golden_lightning_talk"
             class="btn btn-secondary btn-sm w-full hover:btn-accent transition-colors duration-300"
           >
             Read More
@@ -1987,6 +1272,919 @@ closed models as well, to keep up with others who do.</p>
       </div>
     </div>
     
+    <div
+      class="card bg-base-100 shadow-xl hover:shadow-2xl transition-shadow duration-300 flex flex-col h-[450px] overflow-hidden"
+    >
+      <div class="card-body p-0 flex flex-col h-full">
+        <!-- Title Section -->
+        <div class="bg-primary text-primary-content p-4 rounded-t-2xl">
+          
+          <h2 class="card-title text-xl font-bold text-white">
+            <a href="https://www.pythonguis.com/faq/crashing-in-qrunner-threads-with-numpy/" class="hover:underline"
+              >Fixing Crashes When Using NumPy Arrays with QImage in Qt Threads — How to safely pass image data between threads when streaming video or updating displays</a
+            >
+          </h2>
+          
+        </div>
+
+        <!-- Content Section -->
+        <div class="p-4 flex-grow overflow-hidden">
+          <p class="text-base-content">
+            I'm using a threaded runner to stream a live video feed by converting a NumPy array to a <code>QImage</code>, then to a <code>QPixmap</code>, and displaying it on a <code>QLabel</code>. But I'm frequently encountering crashes when the label is resized too quickly or the scroll area is scrolled. Could this be a problem with the <code>QImage</code> memory buffer getting cleared before the <code>QPixmap</code> can update? Is this fixable, or is it a fundamental issue with threads in Python/Qt?
+          </p>
+        </div>
+
+        <!-- Footer Section -->
+        <div class="mt-auto bg-base-200 p-4 rounded-b-2xl">
+          <div class="text-sm text-base-content/70 mb-2">
+            Posted on September 09, 2026 06:00 AM UTC by
+            <a href="https://www.pythonguis.com/feeds/all.atom.xml" class="link link-hover text-primary"
+              >Python GUIs</a
+            >
+          </div>
+          <a
+            href="https://www.pythonguis.com/faq/crashing-in-qrunner-threads-with-numpy/"
+            class="btn btn-secondary btn-sm w-full hover:btn-accent transition-colors duration-300"
+          >
+            Read More
+          </a>
+        </div>
+      </div>
+    </div>
+    
+    <div
+      class="card bg-base-100 shadow-xl hover:shadow-2xl transition-shadow duration-300 flex flex-col h-[450px] overflow-hidden"
+    >
+      <div class="card-body p-0 flex flex-col h-full">
+        <!-- Title Section -->
+        <div class="bg-primary text-primary-content p-4 rounded-t-2xl">
+          
+          <h2 class="card-title text-xl font-bold text-white">
+            <a href="https://www.pythonguis.com/faq/check-qlineedit-empty-pyqt/" class="hover:underline"
+              >How to Check if a QLineEdit is Empty in Python — Empty strings are falsey in Python</a
+            >
+          </h2>
+          
+        </div>
+
+        <!-- Content Section -->
+        <div class="p-4 flex-grow overflow-hidden">
+          <p class="text-base-content">
+            A reader asked:
+          </p>
+        </div>
+
+        <!-- Footer Section -->
+        <div class="mt-auto bg-base-200 p-4 rounded-b-2xl">
+          <div class="text-sm text-base-content/70 mb-2">
+            Posted on September 09, 2026 06:00 AM UTC by
+            <a href="https://www.pythonguis.com/feeds/all.atom.xml" class="link link-hover text-primary"
+              >Python GUIs</a
+            >
+          </div>
+          <a
+            href="https://www.pythonguis.com/faq/check-qlineedit-empty-pyqt/"
+            class="btn btn-secondary btn-sm w-full hover:btn-accent transition-colors duration-300"
+          >
+            Read More
+          </a>
+        </div>
+      </div>
+    </div>
+    
+    <div
+      class="card bg-base-100 shadow-xl hover:shadow-2xl transition-shadow duration-300 flex flex-col h-[450px] overflow-hidden"
+    >
+      <div class="card-body p-0 flex flex-col h-full">
+        <!-- Title Section -->
+        <div class="bg-primary text-primary-content p-4 rounded-t-2xl">
+          
+          <h2 class="card-title text-xl font-bold text-white">
+            <a href="https://pythonbytes.fm/episodes/show/495/banned" class="hover:underline"
+              >#495 Banned</a
+            >
+          </h2>
+          
+        </div>
+
+        <!-- Content Section -->
+        <div class="p-4 flex-grow overflow-hidden">
+          <p class="text-base-content">
+            Topics include EuroPython 2026 videos are online, The State of Django 2026: Boring is so back, htmx 4.0.0 has been released, and Functionally Zen.
+          </p>
+        </div>
+
+        <!-- Footer Section -->
+        <div class="mt-auto bg-base-200 p-4 rounded-b-2xl">
+          <div class="text-sm text-base-content/70 mb-2">
+            Posted on September 08, 2026 06:48 PM UTC by
+            <a href="https://pythonbytes.fm/episodes/rss" class="link link-hover text-primary"
+              >Python Bytes</a
+            >
+          </div>
+          <a
+            href="https://pythonbytes.fm/episodes/show/495/banned"
+            class="btn btn-secondary btn-sm w-full hover:btn-accent transition-colors duration-300"
+          >
+            Read More
+          </a>
+        </div>
+      </div>
+    </div>
+    
+    <div
+      class="card bg-base-100 shadow-xl hover:shadow-2xl transition-shadow duration-300 flex flex-col h-[450px] overflow-hidden"
+    >
+      <div class="card-body p-0 flex flex-col h-full">
+        <!-- Title Section -->
+        <div class="bg-primary text-primary-content p-4 rounded-t-2xl">
+          
+          <h2 class="card-title text-xl font-bold text-white">
+            <a href="https://lucumr.pocoo.org/2026/9/7/astra-why/" class="hover:underline"
+              >Astra for Coding: Why Are We Doing This Again?</a
+            >
+          </h2>
+          
+        </div>
+
+        <!-- Content Section -->
+        <div class="p-4 flex-grow overflow-hidden">
+          <p class="text-base-content">
+            <p>I&#8217;m more and more convinced that all of AI engineering is
+<a href="https://en.wikipedia.org/wiki/Neijuan">Neijuan</a> (内卷, meaning curl inwards).  In
+China it describes a system that demands ever more effort and competition
+without improving output.  The way in which it sometimes shows up in the West is
+<a href="/2025/9/4/996/">the 996 nonsense</a>.  The English term for Neijuan is &#8220;Involution&#8221;
+from the book <a href="https://en.wikipedia.org/wiki/Agricultural_Involution">Agricultural
+Involution</a>.
+Agricultural involution describes the intensification of farming that raises
+productivity per square meter while leaving productivity per head unchanged.</p>
+<p>That&#8217;s how I feel about AI right now.</p>
+<p>Which brings me to GPT 6 Astra.  Astra is by all accounts an incredibly
+impressive model.  There is really not much I can say against this.  It&#8217;s
+amazing at computer use, understands images and complex topics, and it&#8217;s
+relentless in its pursuit of completion.  It is absolutely impressive; these
+types of models are going to change the world in one form or another.</p>
+<p>But at least for the moment I don&#8217;t know how to work with it for actual software
+engineering.  Since that got quite a bit of attention on Twitter, I figured I
+might summarize my thoughts and just share what kind of code comes out of this
+thing.</p>
+<h2>My Slop Factory</h2>
+<p>&#8220;Armin, you should run a software factory!&#8221; I&#8217;ve heard that a few times now, so I figured
+I might celebrate the release of it by running a little software factory over
+the weekend.  If everybody builds slop 3D games, then I should do something
+useful with it.  My software factory was intentionally set up to let the model
+decide the how of the workflow entirely.  It was free to manage its own context
+and could maintain its own records in an <code>agent-notes</code> folder.  Then it spun off
+subagents to work on stuff.  The goal?  What if we had a Python with <a href="/2025/7/26/virtual-threads/">virtual
+threads</a> and lexical scoping.  And well, I burned a
+full reset&#8217;s worth of ChatGPT tokens on this which appears to be around 4 billion
+tokens.  35 hours later, the factory has delivered absolutely nothing of value
+and also not taught me anything about how to operate a better one.</p>
+<p>But it produced a lot of code and input prompts, and so there is stuff I was able
+to study.  And well, it shows behavior that I&#8217;m not used to with Sol and earlier
+OpenAI models <sup class="footnote-ref" id="fnref-1"><a href="#fn-1">1</a></sup>.  I have since encountered the same issues with regular
+programming with Astra, so it&#8217;s not a result of just the factory.</p>
+<p>I think I&#8217;m suspecting something is going &#8220;wrong&#8221; in the training process.  The
+model is greatly rewarded for succeeding on long-horizon tasks, but presumably there
+is very little punishing going on for &#8220;shitty code.&#8221;  The apparent result is
+that Astra is amazing <a href="https://developers.openai.com/blog/how-to-build-games-with-astra">at producing 3D stuff
+</a> and it
+can keep going for a very long time, coming up with its own work in the process.
+I had it do quite a bit of reverse engineering of my robot vacuum in ways that
+were quite impressive.  So it&#8217;s definitely cool!</p>
+<h2>Codegolf Tool Calls</h2>
+<p>The first issue I have with Astra comes from the type of code that it uses for
+tool calls.  Codex increasingly has been relying on &#8220;just bash&#8221; to do more and
+more operations.  For a few versions now the original Codex harness just uses
+<code>sed</code> and other tools to read files.  You just usually can&#8217;t see them because Codex
+<a href="https://github.com/openai/codex/blob/f1aac1e885f676a1129f2da0c46a3dba86392fc6/codex-rs/shell-command/src/parse_command.rs#L2290-L2504">parses the bash
+commands</a>
+and hides them if it recognizes them.  But Astra … really loves Python?  That is
+not much of a surprise because even older OpenAI models had a tendency to
+sometimes use on-demand Python code to read and manipulate files at times, but
+Astra does it really quite excessively for me.</p>
+<p>Now here is an important disclaimer: this project is <em>very meta</em> here because I
+worked
+<em>on</em> the CPython interpreter.  But I can assure you that I have seen this model
+do weird Python things even in TypeScript code in Pi.  But I have the most
+evidence of odd code from when I had the thing work over the weekend
+with <em>zero</em> oversight from my slop factory.</p>
+<p>That it writes Python is not interesting; the type of Python is interesting, and
+I collected some outputs for you to gloss over.</p>
+<details>Python string splicing to edit C code
+<p>In the Codex harness I found multiple cases where subagents resorted fully to
+manual string manipulation with Python instead of using the patch tool.</p>
+<div class="highlight"><pre><span></span><span class="n">python3</span> <span class="o">-</span> <span class="o">&lt;&lt;</span><span class="s1">'PY'</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">pathlib</span><span class="w"> </span><span class="kn">import</span> <span class="n">Path</span>
+<span class="n">p</span><span class="o">=</span><span class="n">Path</span><span class="p">(</span><span class="s1">'Include/internal/pycore_intrinsics.h'</span><span class="p">);</span><span class="n">s</span><span class="o">=</span><span class="n">p</span><span class="o">.</span><span class="n">read_text</span><span class="p">()</span><span class="o">.</span><span class="n">replace</span><span class="p">(</span><span class="s1">'#define MAX_INTRINSIC_1                         14'</span><span class="p">,</span><span class="s1">'#define INTRINSIC_RETAIN_ANNOTATION_CELLS        15</span><span class="se">\n\n</span><span class="s1">#define MAX_INTRINSIC_1                         15'</span><span class="p">);</span><span class="n">p</span><span class="o">.</span><span class="n">write_text</span><span class="p">(</span><span class="n">s</span><span class="p">)</span>
+<span class="n">p</span><span class="o">=</span><span class="n">Path</span><span class="p">(</span><span class="s1">'Python/intrinsics.c'</span><span class="p">);</span><span class="n">s</span><span class="o">=</span><span class="n">p</span><span class="o">.</span><span class="n">read_text</span><span class="p">();</span><span class="n">idx</span><span class="o">=</span><span class="n">s</span><span class="o">.</span><span class="n">index</span><span class="p">(</span><span class="s1">'#define INTRINSIC_FUNC_ENTRY'</span><span class="p">);</span><span class="n">s</span><span class="o">=</span><span class="n">s</span><span class="p">[:</span><span class="n">idx</span><span class="p">]</span><span class="o">+</span><span class="s1">'''/* Hold every old cell until the compiler has published the entire site's new</span>
+<span class="s1">   capture. A replaced cell's finalizer may reenter module __annotate__. */</span>
+<span class="s1">static PyObject *</span>
+<span class="s1">retain_annotation_cells(PyThreadState *tstate, PyObject *holders)</span>
+<span class="s1">{</span>
+<span class="s1">    if (!PyTuple_CheckExact(holders)) {</span>
+<span class="s1">        PyErr_SetString(PyExc_TypeError, &quot;annotation holders must be a tuple&quot;);</span>
+<span class="s1">        return NULL;</span>
+<span class="s1">    }</span>
+<span class="s1">    Py_ssize_t size = PyTuple_GET_SIZE(holders);</span>
+<span class="s1">    PyObject *previous = PyTuple_New(size);</span>
+<span class="s1">    if (previous == NULL) return NULL;</span>
+<span class="s1">    for (Py_ssize_t i = 0; i &lt; size; i++) {</span>
+<span class="s1">        PyObject *holder = PyTuple_GET_ITEM(holders, i);</span>
+<span class="s1">        if (!PyCell_Check(holder)) {</span>
+<span class="s1">            Py_DECREF(previous);</span>
+<span class="s1">            PyErr_SetString(PyExc_TypeError, &quot;annotation holder must be a cell&quot;);</span>
+<span class="s1">            return NULL;</span>
+<span class="s1">        }</span>
+<span class="s1">        PyObject *cell = PyCell_Get(holder);</span>
+<span class="s1">        PyTuple_SET_ITEM(previous, i, cell == NULL ? Py_NewRef(Py_None) : cell);</span>
+<span class="s1">    }</span>
+<span class="s1">    return previous;</span>
+<span class="s1">}</span>
+
+<span class="s1">'''</span> <span class="o">+</span><span class="n">s</span><span class="p">[</span><span class="n">idx</span><span class="p">:];</span><span class="n">s</span><span class="o">=</span><span class="n">s</span><span class="o">.</span><span class="n">replace</span><span class="p">(</span><span class="s1">'    INTRINSIC_FUNC_ENTRY(INTRINSIC_AWAIT_BLOCK, await_block)'</span><span class="p">,</span><span class="s1">'    INTRINSIC_FUNC_ENTRY(INTRINSIC_AWAIT_BLOCK, await_block)</span><span class="se">\n</span><span class="s1">    INTRINSIC_FUNC_ENTRY(INTRINSIC_RETAIN_ANNOTATION_CELLS, retain_annotation_cells)'</span><span class="p">);</span><span class="n">p</span><span class="o">.</span><span class="n">write_text</span><span class="p">(</span><span class="n">s</span><span class="p">)</span>
+<span class="n">p</span><span class="o">=</span><span class="n">Path</span><span class="p">(</span><span class="s1">'Python/codegen.c'</span><span class="p">);</span><span class="n">s</span><span class="o">=</span><span class="n">p</span><span class="o">.</span><span class="n">read_text</span><span class="p">();</span><span class="n">idx</span><span class="o">=</span><span class="n">s</span><span class="o">.</span><span class="n">index</span><span class="p">(</span><span class="s1">'static int</span><span class="se">\n</span><span class="s1">codegen_annassign('</span><span class="p">);</span><span class="n">s</span><span class="o">=</span><span class="n">s</span><span class="p">[:</span><span class="n">idx</span><span class="p">]</span><span class="o">+</span><span class="s1">'''static int</span>
+<span class="s1">codegen_retain_annotation_cells(compiler *c, location loc, PyObject *captures)</span>
+<span class="s1">{</span>
+<span class="s1">    Py_ssize_t pos = 0;</span>
+<span class="s1">    PyObject *binding, *holder;</span>
+<span class="s1">    while (PyDict_Next(captures, &amp;pos, &amp;binding, &amp;holder)) {</span>
+<span class="s1">        ADDOP_NAME(c, loc, LOAD_CLOSURE, holder, cellvars);</span>
+<span class="s1">    }</span>
+<span class="s1">    ADDOP_I(c, loc, BUILD_TUPLE, PyDict_GET_SIZE(captures));</span>
+<span class="s1">    ADDOP_I(c, loc, CALL_INTRINSIC_1, INTRINSIC_RETAIN_ANNOTATION_CELLS);</span>
+<span class="s1">    return SUCCESS;</span>
+<span class="s1">}</span>
+
+<span class="s1">'''</span> <span class="o">+</span><span class="n">s</span><span class="p">[</span><span class="n">idx</span><span class="p">:]</span>
+<span class="n">a</span><span class="o">=</span><span class="n">s</span><span class="o">.</span><span class="n">index</span><span class="p">(</span><span class="s1">'                if (conditional_annotation_index != NULL) {'</span><span class="p">,</span><span class="n">s</span><span class="o">.</span><span class="n">index</span><span class="p">(</span><span class="s1">'codegen_annassign(compiler *c'</span><span class="p">))</span>
+<span class="n">b</span><span class="o">=</span><span class="n">s</span><span class="o">.</span><span class="n">index</span><span class="p">(</span><span class="s1">'                if (captures != NULL) {'</span><span class="p">,</span><span class="n">a</span><span class="p">)</span>
+<span class="c1"># Move lookup before conditional registration and retain old cells before anything changes.</span>
+<span class="n">lookupstart</span><span class="o">=</span><span class="n">s</span><span class="o">.</span><span class="n">index</span><span class="p">(</span><span class="s1">'                PyObject *captures = _PyCompile_AnnotationCaptures'</span><span class="p">,</span><span class="n">a</span><span class="p">)</span>
+<span class="n">lookup</span><span class="o">=</span><span class="n">s</span><span class="p">[</span><span class="n">lookupstart</span><span class="p">:</span><span class="n">b</span><span class="p">]</span><span class="o">.</span><span class="n">replace</span><span class="p">(</span><span class="s1">'                    return ERROR;'</span><span class="p">,</span><span class="s1">'                    Py_XDECREF(conditional_annotation_index); return ERROR;'</span><span class="p">)</span>
+<span class="n">s</span><span class="o">=</span><span class="n">s</span><span class="p">[:</span><span class="n">lookupstart</span><span class="p">]</span><span class="o">+</span><span class="n">s</span><span class="p">[</span><span class="n">b</span><span class="p">:]</span>
+<span class="n">setup</span><span class="o">=</span><span class="n">lookup</span><span class="o">+</span><span class="s1">'''                if (captures != NULL &amp;&amp; codegen_retain_annotation_cells(c, loc, captures) &lt; 0) {</span>
+<span class="s1">                    Py_XDECREF(conditional_annotation_index); return ERROR;</span>
+<span class="s1">                }</span>
+<span class="s1">'''</span>
+<span class="n">s</span><span class="o">=</span><span class="n">s</span><span class="p">[:</span><span class="n">a</span><span class="p">]</span><span class="o">+</span><span class="n">setup</span><span class="o">+</span><span class="n">s</span><span class="p">[</span><span class="n">a</span><span class="p">:]</span>
+<span class="n">needle</span><span class="o">=</span><span class="s1">'                        ADDOP_NAME(c, loc, STORE_DEREF, holder, cellvars);</span><span class="se">\n</span><span class="s1">                    }</span><span class="se">\n</span><span class="s1">                }'</span>
+<span class="n">s</span><span class="o">=</span><span class="n">s</span><span class="o">.</span><span class="n">replace</span><span class="p">(</span><span class="n">needle</span><span class="p">,</span><span class="s1">'                        ADDOP_NAME(c, loc, STORE_DEREF, holder, cellvars);</span><span class="se">\n</span><span class="s1">                    }</span><span class="se">\n</span><span class="s1">                    ADDOP(c, loc, POP_TOP); /* release old cells after full publication */</span><span class="se">\n</span><span class="s1">                }'</span><span class="p">,</span><span class="mi">1</span><span class="p">);</span><span class="n">p</span><span class="o">.</span><span class="n">write_text</span><span class="p">(</span><span class="n">s</span><span class="p">)</span>
+<span class="n">p</span><span class="o">=</span><span class="n">Path</span><span class="p">(</span><span class="s1">'Include/internal/pycore_magic_number.h'</span><span class="p">);</span><span class="n">s</span><span class="o">=</span><span class="n">p</span><span class="o">.</span><span class="n">read_text</span><span class="p">()</span><span class="o">.</span><span class="n">replace</span><span class="p">(</span><span class="s1">'    Python 3.16a1 3709 (Checked deferred annotation closure capture)'</span><span class="p">,</span><span class="s1">'    Python 3.16a1 3709 (Checked deferred annotation closure capture)</span><span class="se">\n</span><span class="s1">    Python 3.16a1 3710 (Retain replaced annotation captures until publication)'</span><span class="p">)</span><span class="o">.</span><span class="n">replace</span><span class="p">(</span><span class="s1">'#define PYC_MAGIC_NUMBER 3709'</span><span class="p">,</span><span class="s1">'#define PYC_MAGIC_NUMBER 3710'</span><span class="p">);</span><span class="n">p</span><span class="o">.</span><span class="n">write_text</span><span class="p">(</span><span class="n">s</span><span class="p">)</span>
+<span class="n">p</span><span class="o">=</span><span class="n">Path</span><span class="p">(</span><span class="s1">'Lib/test/test_block_annotation_captures.py'</span><span class="p">);</span><span class="n">s</span><span class="o">=</span><span class="n">p</span><span class="o">.</span><span class="n">read_text</span><span class="p">();</span><span class="n">idx</span><span class="o">=</span><span class="n">s</span><span class="o">.</span><span class="n">index</span><span class="p">(</span><span class="s1">'    def test_typing_consumers'</span><span class="p">);</span><span class="n">s</span><span class="o">=</span><span class="n">s</span><span class="p">[:</span><span class="n">idx</span><span class="p">]</span><span class="o">+</span><span class="s1">'''    def test_replaced_cell_finalizer_sees_complete_site_publication(self):</span>
+<span class="s1">        module=execute(&quot;&quot;&quot;</span><span class="se">\\</span>
+<span class="s1">            events=[]</span>
+<span class="s1">            class V:</span>
+<span class="s1">                def __init__(self,n): self.n=n</span>
+<span class="s1">                def __del__(self):</span>
+<span class="s1">                    if self.n == 0: events.append(__annotate__(1))</span>
+<span class="s1">            for i in range(2):</span>
+<span class="s1">                x=V(i) # bind x y</span>
+<span class="s1">                y=i</span>
+<span class="s1">                value:(x.n,y)</span>
+<span class="s1">        &quot;&quot;&quot;)</span>
+<span class="s1">        self.assertEqual(module.events,[{'value':(1,1)}])</span>
+<span class="s1">        self.assertEqual(module.__annotate__(1),{'value':(1,1)})</span>
+
+<span class="s1">'''</span> <span class="o">+</span><span class="n">s</span><span class="p">[</span><span class="n">idx</span><span class="p">:];</span><span class="n">p</span><span class="o">.</span><span class="n">write_text</span><span class="p">(</span><span class="n">s</span><span class="p">)</span>
+<span class="n">PY</span>
+<span class="n">make</span> <span class="o">-</span><span class="n">j1</span> <span class="o">&gt;</span> <span class="o">/</span><span class="n">tmp</span><span class="o">/</span><span class="n">block</span><span class="o">-</span><span class="n">annotations</span><span class="o">-</span><span class="n">build7</span><span class="o">.</span><span class="n">log</span> <span class="mi">2</span><span class="o">&gt;&amp;</span><span class="mi">1</span>
+</pre></div>
+</details>
+<details>Socket codegolf
+<p>In the middle of a conversation the agent ran into &#8220;Bad file descriptor&#8221; on a test and Astra decided it needs to see if file descriptors can be passed over Unix sockets on macOS in a super compressed manner:</p>
+<div class="highlight"><pre><span></span><span class="o">/</span><span class="n">usr</span><span class="o">/</span><span class="nb">bin</span><span class="o">/</span><span class="n">python3</span> <span class="o">-</span> <span class="o">&lt;&lt;</span><span class="s1">'PY'</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">socket</span><span class="o">,</span><span class="nn">os</span><span class="o">,</span><span class="nn">array</span>
+<span class="k">for</span> <span class="n">into</span> <span class="ow">in</span> <span class="p">(</span><span class="kc">False</span><span class="p">,</span><span class="kc">True</span><span class="p">):</span>
+ <span class="n">a</span><span class="p">,</span><span class="n">b</span><span class="o">=</span><span class="n">socket</span><span class="o">.</span><span class="n">socketpair</span><span class="p">();</span><span class="n">fd</span><span class="o">=</span><span class="n">os</span><span class="o">.</span><span class="n">open</span><span class="p">(</span><span class="n">os</span><span class="o">.</span><span class="n">devnull</span><span class="p">,</span><span class="n">os</span><span class="o">.</span><span class="n">O_RDONLY</span><span class="p">);</span><span class="n">b</span><span class="o">.</span><span class="n">sendmsg</span><span class="p">([</span><span class="sa">b</span><span class="s1">'c'</span><span class="p">],[(</span><span class="n">socket</span><span class="o">.</span><span class="n">SOL_SOCKET</span><span class="p">,</span><span class="n">socket</span><span class="o">.</span><span class="n">SCM_RIGHTS</span><span class="p">,</span><span class="n">array</span><span class="o">.</span><span class="n">array</span><span class="p">(</span><span class="s1">'i'</span><span class="p">,[</span><span class="n">fd</span><span class="p">]))]);</span><span class="nb">print</span><span class="p">(</span><span class="s1">'fds'</span><span class="p">,</span><span class="n">a</span><span class="o">.</span><span class="n">fileno</span><span class="p">(),</span><span class="n">b</span><span class="o">.</span><span class="n">fileno</span><span class="p">(),</span><span class="n">fd</span><span class="p">)</span>
+ <span class="k">if</span> <span class="n">into</span><span class="p">:</span><span class="n">r</span><span class="o">=</span><span class="n">a</span><span class="o">.</span><span class="n">recvmsg_into</span><span class="p">([</span><span class="nb">bytearray</span><span class="p">(</span><span class="mi">1</span><span class="p">),</span><span class="nb">bytearray</span><span class="p">(),</span><span class="nb">bytearray</span><span class="p">(</span><span class="mi">19</span><span class="p">)],</span><span class="n">socket</span><span class="o">.</span><span class="n">CMSG_SPACE</span><span class="p">(</span><span class="mi">4</span><span class="p">),</span><span class="n">socket</span><span class="o">.</span><span class="n">MSG_PEEK</span><span class="o">|</span><span class="n">socket</span><span class="o">.</span><span class="n">MSG_DONTWAIT</span><span class="p">)</span>
+ <span class="k">else</span><span class="p">:</span><span class="n">r</span><span class="o">=</span><span class="n">a</span><span class="o">.</span><span class="n">recvmsg</span><span class="p">(</span><span class="mi">20</span><span class="p">,</span><span class="n">socket</span><span class="o">.</span><span class="n">CMSG_SPACE</span><span class="p">(</span><span class="mi">4</span><span class="p">),</span><span class="n">socket</span><span class="o">.</span><span class="n">MSG_PEEK</span><span class="o">|</span><span class="n">socket</span><span class="o">.</span><span class="n">MSG_DONTWAIT</span><span class="p">)</span>
+ <span class="nb">print</span><span class="p">(</span><span class="s1">'peek'</span><span class="p">,</span><span class="n">r</span><span class="p">,</span><span class="n">flush</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+ <span class="n">rights</span><span class="o">=</span><span class="n">array</span><span class="o">.</span><span class="n">array</span><span class="p">(</span><span class="s1">'i'</span><span class="p">,</span><span class="n">r</span><span class="p">[</span><span class="mi">1</span><span class="p">][</span><span class="mi">0</span><span class="p">][</span><span class="mi">2</span><span class="p">]);</span><span class="nb">print</span><span class="p">(</span><span class="s1">'rights'</span><span class="p">,</span><span class="n">rights</span><span class="p">,</span><span class="n">flush</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+ <span class="k">for</span> <span class="n">f</span> <span class="ow">in</span> <span class="n">rights</span><span class="p">:</span>
+  <span class="k">try</span><span class="p">:</span> <span class="nb">print</span><span class="p">(</span><span class="s1">'stat'</span><span class="p">,</span><span class="n">os</span><span class="o">.</span><span class="n">fstat</span><span class="p">(</span><span class="n">f</span><span class="p">))</span>
+  <span class="k">except</span> <span class="ne">Exception</span> <span class="k">as</span> <span class="n">e</span><span class="p">:</span> <span class="nb">print</span><span class="p">(</span><span class="s1">'error'</span><span class="p">,</span><span class="n">e</span><span class="p">)</span>
+ <span class="n">r</span><span class="o">=</span><span class="n">a</span><span class="o">.</span><span class="n">recvmsg</span><span class="p">(</span><span class="mi">20</span><span class="p">,</span><span class="n">socket</span><span class="o">.</span><span class="n">CMSG_SPACE</span><span class="p">(</span><span class="mi">4</span><span class="p">),</span><span class="n">socket</span><span class="o">.</span><span class="n">MSG_DONTWAIT</span><span class="p">);</span><span class="nb">print</span><span class="p">(</span><span class="s1">'consumed'</span><span class="p">,</span><span class="n">r</span><span class="p">,</span><span class="n">flush</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+ <span class="n">a</span><span class="o">.</span><span class="n">close</span><span class="p">();</span><span class="n">b</span><span class="o">.</span><span class="n">close</span><span class="p">();</span><span class="n">os</span><span class="o">.</span><span class="n">close</span><span class="p">(</span><span class="n">fd</span><span class="p">)</span>
+<span class="n">PY</span>
+</pre></div>
+</details>
+<details>Python for agent notes patching
+<p>The agent notes were rather consistently updated with Python:</p>
+<div class="highlight"><pre><span></span><span class="n">python3</span> <span class="o">-</span> <span class="o">&lt;&lt;</span><span class="s1">'PY'</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">pathlib</span><span class="w"> </span><span class="kn">import</span> <span class="n">Path</span>
+<span class="n">p</span><span class="o">=</span><span class="n">Path</span><span class="p">(</span><span class="s1">'agent-notes/live/block-with-bindings.md'</span><span class="p">);</span><span class="n">s</span><span class="o">=</span><span class="n">p</span><span class="o">.</span><span class="n">read_text</span><span class="p">()</span><span class="o">.</span><span class="n">replace</span><span class="p">(</span><span class="s1">'  has117/77/zero failures.'</span><span class="p">,</span> <span class="s1">'  has117/77/zero failures; existing bundled Expat unreachable-fallthrough</span><span class="se">\n</span><span class="s1">  warnings are the only optimized warnings.'</span><span class="p">)</span>
+<span class="c1"># Keep the final evidence readable without rewriting historical parent requirements.</span>
+<span class="k">for</span> <span class="n">a</span><span class="p">,</span><span class="n">b</span> <span class="ow">in</span> <span class="p">[(</span><span class="s1">'all328'</span><span class="p">,</span><span class="s1">'all 328'</span><span class="p">),(</span><span class="s1">'pass31'</span><span class="p">,</span><span class="s1">'pass 31'</span><span class="p">),(</span><span class="s1">'pass all328'</span><span class="p">,</span><span class="s1">'pass all 328'</span><span class="p">),(</span><span class="s1">'pass,9.2s'</span><span class="p">,</span><span class="s1">'pass, 9.2s'</span><span class="p">),(</span><span class="s1">'log`,210'</span><span class="p">,</span><span class="s1">'log`, 210'</span><span class="p">),(</span><span class="s1">'log`,5,731'</span><span class="p">,</span><span class="s1">'log`, 5,731'</span><span class="p">),(</span><span class="s1">'log`:18/18'</span><span class="p">,</span><span class="s1">'log`: 18/18'</span><span class="p">),(</span><span class="s1">'pass,88'</span><span class="p">,</span><span class="s1">'pass, 88'</span><span class="p">),(</span><span class="s1">'pass,90'</span><span class="p">,</span><span class="s1">'pass, 90'</span><span class="p">),(</span><span class="s1">'skips,1m'</span><span class="p">,</span><span class="s1">'skips, 1m'</span><span class="p">),(</span><span class="s1">'all6,280'</span><span class="p">,</span><span class="s1">'all 6,280'</span><span class="p">),(</span><span class="s1">'has117'</span><span class="p">,</span><span class="s1">'has 117'</span><span class="p">)]:</span> <span class="n">s</span><span class="o">=</span><span class="n">s</span><span class="o">.</span><span class="n">replace</span><span class="p">(</span><span class="n">a</span><span class="p">,</span><span class="n">b</span><span class="p">)</span>
+<span class="n">s</span> <span class="o">+=</span> <span class="s1">'</span><span class="se">\n</span><span class="s1">Key source review: Python/symtable.c:603 (discovery), :3985 (sequential header traversal),</span><span class="se">\n</span><span class="s1">Python/codegen.c:3488 (source-only exclusion), :5836 (publication), :5853 (normal/</span><span class="se">\n</span><span class="s1">unwind reference cleanup), :5925/:6037 (enter-protected target setup).</span><span class="se">\n</span><span class="s1">'</span>
+<span class="n">p</span><span class="o">.</span><span class="n">write_text</span><span class="p">(</span><span class="n">s</span><span class="p">)</span>
+<span class="k">for</span> <span class="n">name</span> <span class="ow">in</span> <span class="p">(</span><span class="s1">'STATE.md'</span><span class="p">,</span><span class="s1">'build-and-test.md'</span><span class="p">):</span>
+ <span class="n">p</span><span class="o">=</span><span class="n">Path</span><span class="p">(</span><span class="s1">'agent-notes/live'</span><span class="p">)</span><span class="o">/</span><span class="n">name</span><span class="p">;</span><span class="n">s</span><span class="o">=</span><span class="n">p</span><span class="o">.</span><span class="n">read_text</span><span class="p">()</span>
+ <span class="k">for</span> <span class="n">a</span><span class="p">,</span><span class="n">b</span> <span class="ow">in</span> <span class="p">[(</span><span class="s1">'build:117'</span><span class="p">,</span><span class="s1">'build: 117'</span><span class="p">),(</span><span class="s1">'paths.18'</span><span class="p">,</span><span class="s1">'paths. 18'</span><span class="p">),(</span><span class="s1">'paths.</span><span class="se">\n</span><span class="s1">18'</span><span class="p">,</span><span class="s1">'paths.</span><span class="se">\n</span><span class="s1">18'</span><span class="p">),(</span><span class="s1">'and210'</span><span class="p">,</span><span class="s1">'and 210'</span><span class="p">),(</span><span class="s1">'pass5,731'</span><span class="p">,</span><span class="s1">'pass 5,731'</span><span class="p">),(</span><span class="s1">'All6,280'</span><span class="p">,</span><span class="s1">'All 6,280'</span><span class="p">),(</span><span class="s1">'failures,31'</span><span class="p">,</span><span class="s1">'failures, 31'</span><span class="p">),(</span><span class="s1">'in</span><span class="se">\n</span><span class="s1">115s'</span><span class="p">,</span><span class="s1">'in</span><span class="se">\n</span><span class="s1">115s'</span><span class="p">),(</span><span class="s1">'have117'</span><span class="p">,</span><span class="s1">'have 117'</span><span class="p">),(</span><span class="s1">'paths.</span><span class="se">\n</span><span class="s1">18'</span><span class="p">,</span><span class="s1">'paths.</span><span class="se">\n</span><span class="s1">18'</span><span class="p">),(</span><span class="s1">'18 focused,210'</span><span class="p">,</span><span class="s1">'18 focused, 210'</span><span class="p">),(</span><span class="s1">'and5,731'</span><span class="p">,</span><span class="s1">'and 5,731'</span><span class="p">),(</span><span class="s1">'all6,280'</span><span class="p">,</span><span class="s1">'all 6,280'</span><span class="p">)]:</span> <span class="n">s</span><span class="o">=</span><span class="n">s</span><span class="o">.</span><span class="n">replace</span><span class="p">(</span><span class="n">a</span><span class="p">,</span><span class="n">b</span><span class="p">)</span>
+ <span class="n">p</span><span class="o">.</span><span class="n">write_text</span><span class="p">(</span><span class="n">s</span><span class="p">)</span>
+<span class="n">PY</span>
+<span class="n">git</span> <span class="n">diff</span> <span class="o">--</span><span class="n">check</span>
+<span class="n">git</span> <span class="n">add</span> <span class="o">-</span><span class="n">u</span>
+<span class="n">git</span> <span class="n">add</span> <span class="n">Lib</span><span class="o">/</span><span class="n">test</span><span class="o">/</span><span class="n">test_block_with_bindings</span><span class="o">.</span><span class="n">py</span> <span class="n">agent</span><span class="o">-</span><span class="n">notes</span><span class="o">/</span><span class="n">done</span><span class="o">/</span><span class="n">asyncio</span><span class="o">-</span><span class="n">task</span><span class="o">-</span><span class="n">drivers</span><span class="o">.</span><span class="n">md</span>
+<span class="n">git</span> <span class="n">diff</span> <span class="o">--</span><span class="n">cached</span> <span class="o">--</span><span class="n">stat</span>
+<span class="n">git</span> <span class="n">commit</span> <span class="o">-</span><span class="n">m</span> <span class="s1">'Add explicit with and async with header bindings'</span>
+</pre></div>
+</details>
+<details>Using Python to run Node.js
+<p>In multiple cases it used Python to spawn Node.js on another machine.  It first wrote the script, then it used Bash to run Python, then that program ran Node.js via <code>prlctl</code> on my Windows box.</p>
+<div class="highlight"><pre><span></span><span class="kn">import</span><span class="w"> </span><span class="nn">subprocess</span>
+
+<span class="n">code</span> <span class="o">=</span> <span class="s2">&quot;const</span><span class="si">{readFileSync}</span><span class="s2">=require('fs');const{strict:a}=require('assert');const c=require('C:/Users/mitsuhiko/AppData/Local/Temp/pi-clipboard-threads/win32-arm64.node');(async()=&gt;{const p=c.getText();a.ok(p instanceof Promise);const saved=await p;const image=await c.getImage();if(image||saved===null){console.log('arm64 async text/image reads passed; preserving non-text clipboard');return}try{for(const text of ['café 日本語','', 'large'.repeat(200000)]){const p=c.setText(text);a.ok(p instanceof Promise);await p;a.equal(await c.getText(),text);a.equal(await c.getImage(),null)}console.log('Windows ARM64 async Unicode, empty, large text and empty image passed')}finally{await c.setText(saved)}})().catch(e=&gt;{console.error(e);process.exitCode=1})&quot;</span>
+<span class="n">subprocess</span><span class="o">.</span><span class="n">run</span><span class="p">(</span>
+    <span class="p">[</span>
+        <span class="s2">&quot;prlctl&quot;</span><span class="p">,</span>
+        <span class="s2">&quot;exec&quot;</span><span class="p">,</span>
+        <span class="s2">&quot;Windows 11&quot;</span><span class="p">,</span>
+        <span class="s2">&quot;--current-user&quot;</span><span class="p">,</span>
+        <span class="s2">&quot;C:</span><span class="se">\\</span><span class="s2">Program Files</span><span class="se">\\</span><span class="s2">nodejs</span><span class="se">\\</span><span class="s2">node.exe&quot;</span><span class="p">,</span>
+        <span class="s2">&quot;-e&quot;</span><span class="p">,</span>
+        <span class="n">code</span><span class="p">,</span>
+    <span class="p">],</span>
+    <span class="n">check</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
+<span class="p">)</span>
+</pre></div>
+</details>
+<details>Python to run Node.js to run PowerShell
+<p>Since it was already doing that, it used Bash to run Python to then run Node.js to then use Node.js to invoke PowerShell.</p>
+<div class="highlight"><pre><span></span><span class="kn">import</span><span class="w"> </span><span class="nn">subprocess</span>
+
+<span class="n">code</span> <span class="o">=</span> <span class="s2">&quot;process.env.PSModulePath='C:/Windows/System32/WindowsPowerShell/v1.0/Modules';require('child_process').spawnSync('powershell.exe',['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File','C:/Users/mitsuhiko/AppData/Local/Temp/pi-clipboard-threads/pi-clipboard-windows.ps1'],{stdio:'inherit'});console.log('completed')&quot;</span>
+<span class="n">subprocess</span><span class="o">.</span><span class="n">run</span><span class="p">(</span>
+    <span class="p">[</span>
+        <span class="s2">&quot;prlctl&quot;</span><span class="p">,</span>
+        <span class="s2">&quot;exec&quot;</span><span class="p">,</span>
+        <span class="s2">&quot;Windows 11&quot;</span><span class="p">,</span>
+        <span class="s2">&quot;--current-user&quot;</span><span class="p">,</span>
+        <span class="s2">&quot;C:</span><span class="se">\\</span><span class="s2">Program Files</span><span class="se">\\</span><span class="s2">nodejs</span><span class="se">\\</span><span class="s2">node.exe&quot;</span><span class="p">,</span>
+        <span class="s2">&quot;-e&quot;</span><span class="p">,</span>
+        <span class="n">code</span><span class="p">,</span>
+    <span class="p">],</span>
+    <span class="n">check</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
+<span class="p">)</span>
+</pre></div>
+</details>
+<p>You can consider this amusing, but I have some questions here.  The first
+problem with this is that it&#8217;s unreadable for a human.  If you wanna follow
+along with what is going on, then good luck.  Particularly once it opts out of
+using the edit tools that the harness provides, you&#8217;re going to have to resort
+to using the diff viewer of the final artifacts since it&#8217;s almost impossible to
+visualize the changes as they happen by reading the code.</p>
+<p>This is not quite as bad in Pi for the most part because I mostly see it editing
+with the <code>edit</code> tool.  When however goes all bananza with subagents (where the
+agent believes nobody is looking) it&#8217;s resorting to all kinds of increasingly
+bizarre behavior.  I actually don&#8217;t know if the model thinks someone is looking,
+but that&#8217;s the vibe I&#8217;m getting.</p>
+<p>But then it starts doing the same nonsense in code that actually gets committed.
+I have mostly seen this in tests, but you can also see this for instance when
+it writes JavaScript or CSS embedded in HTML.  It almost seems like when it&#8217;s
+&#8220;one step removed&#8221; from regular code, it starts falling into these patterns.</p>
+<p>Here are some unit tests that it created:</p>
+<details>Complete disregard for whitespace and indentation
+<div class="highlight"><pre><span></span><span class="k">def</span><span class="w"> </span><span class="nf">test_unpack_suspension_and_continuation_close</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+    <span class="kn">from</span><span class="w"> </span><span class="nn">continuations</span><span class="w"> </span><span class="kn">import</span> <span class="n">Continuation</span><span class="p">,</span> <span class="n">suspend</span>
+
+    <span class="n">readers</span> <span class="o">=</span> <span class="p">[]</span>
+
+    <span class="k">class</span><span class="w"> </span><span class="nc">Source</span><span class="p">:</span>
+        <span class="k">def</span><span class="w"> </span><span class="fm">__iter__</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+            <span class="k">yield</span> <span class="mi">1</span>
+            <span class="n">suspend</span><span class="p">(</span><span class="s2">&quot;unpacking&quot;</span><span class="p">)</span>
+            <span class="k">yield</span> <span class="mi">2</span>
+
+    <span class="n">ns</span> <span class="o">=</span> <span class="n">execute</span><span class="p">(</span>
+<span class="w">        </span><span class="sd">&quot;&quot;&quot;</span>
+<span class="sd">        def run():</span>
+<span class="sd">            a,b='old-a','old-b'</span>
+<span class="sd">            readers.append(lambda: (a,b))</span>
+<span class="sd">            def a,b=Source()</span>
+<span class="sd">            suspend('published')</span>
+<span class="sd">    &quot;&quot;&quot;</span><span class="p">,</span>
+        <span class="n">Source</span><span class="o">=</span><span class="n">Source</span><span class="p">,</span>
+        <span class="n">readers</span><span class="o">=</span><span class="n">readers</span><span class="p">,</span>
+        <span class="n">suspend</span><span class="o">=</span><span class="n">suspend</span><span class="p">,</span>
+    <span class="p">)</span>
+    <span class="k">with</span> <span class="n">Continuation</span><span class="p">(</span><span class="n">ns</span><span class="p">[</span><span class="s2">&quot;run&quot;</span><span class="p">])</span> <span class="k">as</span> <span class="n">continuation</span><span class="p">:</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">assertEqual</span><span class="p">(</span><span class="n">continuation</span><span class="o">.</span><span class="n">resume</span><span class="p">(),</span> <span class="s2">&quot;unpacking&quot;</span><span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">assertEqual</span><span class="p">(</span><span class="n">readers</span><span class="p">[</span><span class="mi">0</span><span class="p">](),</span> <span class="p">(</span><span class="s2">&quot;old-a&quot;</span><span class="p">,</span> <span class="s2">&quot;old-b&quot;</span><span class="p">))</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">assertEqual</span><span class="p">(</span><span class="n">continuation</span><span class="o">.</span><span class="n">resume</span><span class="p">(),</span> <span class="s2">&quot;published&quot;</span><span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">assertEqual</span><span class="p">(</span><span class="n">readers</span><span class="p">[</span><span class="mi">0</span><span class="p">](),</span> <span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">))</span>
+
+    <span class="k">class</span><span class="w"> </span><span class="nc">Value</span><span class="p">:</span>
+        <span class="k">pass</span>
+
+    <span class="n">refs</span> <span class="o">=</span> <span class="p">[]</span>
+    <span class="n">frames</span> <span class="o">=</span> <span class="p">[]</span>
+    <span class="n">callbacks</span> <span class="o">=</span> <span class="p">[]</span>
+    <span class="n">ns</span> <span class="o">=</span> <span class="n">execute</span><span class="p">(</span>
+<span class="w">        </span><span class="sd">&quot;&quot;&quot;</span>
+<span class="sd">        def run():</span>
+<span class="sd">            for def x in [Value()]:</span>
+<span class="sd">                refs.append(weakref.ref(x))</span>
+<span class="sd">                frames.append(sys._getframe())</span>
+<span class="sd">                callbacks.append(lambda: x)</span>
+<span class="sd">                suspend('body')</span>
+<span class="sd">    &quot;&quot;&quot;</span><span class="p">,</span>
+        <span class="n">Value</span><span class="o">=</span><span class="n">Value</span><span class="p">,</span>
+        <span class="n">refs</span><span class="o">=</span><span class="n">refs</span><span class="p">,</span>
+        <span class="n">frames</span><span class="o">=</span><span class="n">frames</span><span class="p">,</span>
+        <span class="n">callbacks</span><span class="o">=</span><span class="n">callbacks</span><span class="p">,</span>
+        <span class="n">weakref</span><span class="o">=</span><span class="n">weakref</span><span class="p">,</span>
+        <span class="n">sys</span><span class="o">=</span><span class="n">sys</span><span class="p">,</span>
+        <span class="n">suspend</span><span class="o">=</span><span class="n">suspend</span><span class="p">,</span>
+    <span class="p">)</span>
+    <span class="k">with</span> <span class="n">Continuation</span><span class="p">(</span><span class="n">ns</span><span class="p">[</span><span class="s2">&quot;run&quot;</span><span class="p">])</span> <span class="k">as</span> <span class="n">continuation</span><span class="p">:</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">assertEqual</span><span class="p">(</span><span class="n">continuation</span><span class="o">.</span><span class="n">resume</span><span class="p">(),</span> <span class="s2">&quot;body&quot;</span><span class="p">)</span>
+    <span class="bp">self</span><span class="o">.</span><span class="n">assertNotIn</span><span class="p">(</span><span class="s2">&quot;x&quot;</span><span class="p">,</span> <span class="n">frames</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">f_locals</span><span class="p">)</span>
+    <span class="bp">self</span><span class="o">.</span><span class="n">assertIsNotNone</span><span class="p">(</span><span class="n">refs</span><span class="p">[</span><span class="mi">0</span><span class="p">]())</span>
+    <span class="n">callbacks</span><span class="o">.</span><span class="n">clear</span><span class="p">()</span>
+    <span class="bp">self</span><span class="o">.</span><span class="n">assertIsNone</span><span class="p">(</span><span class="n">refs</span><span class="p">[</span><span class="mi">0</span><span class="p">]())</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">test_ast_roundtrips_and_future_annotation_unparse</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+    <span class="n">source</span> <span class="o">=</span> <span class="s2">&quot;callback=lambda {for def a, [b,*rest] in [(1,[2,3])] {return a,b,rest}}&quot;</span>
+    <span class="n">tree</span> <span class="o">=</span> <span class="n">ast</span><span class="o">.</span><span class="n">parse</span><span class="p">(</span><span class="n">source</span><span class="p">)</span>
+    <span class="n">node</span> <span class="o">=</span> <span class="n">tree</span><span class="o">.</span><span class="n">body</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">value</span><span class="o">.</span><span class="n">body</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span>
+    <span class="bp">self</span><span class="o">.</span><span class="n">assertIsInstance</span><span class="p">(</span><span class="n">node</span><span class="p">,</span> <span class="n">ast</span><span class="o">.</span><span class="n">ForBinding</span><span class="p">)</span>
+    <span class="bp">self</span><span class="o">.</span><span class="n">assertEqual</span><span class="p">(</span><span class="n">node</span><span class="o">.</span><span class="n">_fields</span><span class="p">,</span> <span class="p">(</span><span class="s2">&quot;target&quot;</span><span class="p">,</span> <span class="s2">&quot;iter&quot;</span><span class="p">,</span> <span class="s2">&quot;body&quot;</span><span class="p">,</span> <span class="s2">&quot;orelse&quot;</span><span class="p">,</span> <span class="s2">&quot;type_comment&quot;</span><span class="p">))</span>
+    <span class="bp">self</span><span class="o">.</span><span class="n">assertEqual</span><span class="p">(</span><span class="n">node</span><span class="o">.</span><span class="n">lineno</span><span class="p">,</span> <span class="mi">1</span><span class="p">)</span>
+    <span class="bp">self</span><span class="o">.</span><span class="n">assertGreater</span><span class="p">(</span><span class="n">node</span><span class="o">.</span><span class="n">end_col_offset</span><span class="p">,</span> <span class="n">node</span><span class="o">.</span><span class="n">col_offset</span><span class="p">)</span>
+    <span class="bp">self</span><span class="o">.</span><span class="n">assertEqual</span><span class="p">(</span><span class="n">ast</span><span class="o">.</span><span class="n">dump</span><span class="p">(</span><span class="n">tree</span><span class="p">),</span> <span class="n">ast</span><span class="o">.</span><span class="n">dump</span><span class="p">(</span><span class="n">ast</span><span class="o">.</span><span class="n">parse</span><span class="p">(</span><span class="n">ast</span><span class="o">.</span><span class="n">unparse</span><span class="p">(</span><span class="n">tree</span><span class="p">))))</span>
+    <span class="n">ns</span> <span class="o">=</span> <span class="n">execute</span><span class="p">(</span>
+        <span class="s2">&quot;from __future__ import annotations</span><span class="se">\n</span><span class="s2">def f(arg: &quot;</span>
+        <span class="o">+</span> <span class="n">source</span><span class="o">.</span><span class="n">split</span><span class="p">(</span><span class="s2">&quot;=&quot;</span><span class="p">,</span> <span class="mi">1</span><span class="p">)[</span><span class="mi">1</span><span class="p">]</span>
+        <span class="o">+</span> <span class="s2">&quot;): pass&quot;</span>
+    <span class="p">)</span>
+    <span class="bp">self</span><span class="o">.</span><span class="n">assertEqual</span><span class="p">(</span><span class="nb">eval</span><span class="p">(</span><span class="n">ns</span><span class="p">[</span><span class="s2">&quot;f&quot;</span><span class="p">]</span><span class="o">.</span><span class="vm">__annotations__</span><span class="p">[</span><span class="s2">&quot;arg&quot;</span><span class="p">])(),</span> <span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">,</span> <span class="p">[</span><span class="mi">3</span><span class="p">]))</span>
+    <span class="n">tree</span> <span class="o">=</span> <span class="n">ast</span><span class="o">.</span><span class="n">parse</span><span class="p">(</span>
+        <span class="s2">&quot;async def f():</span><span class="se">\n</span><span class="s2"> async for def x in values: pass # type: ignored</span><span class="se">\n</span><span class="s2">&quot;</span>
+    <span class="p">)</span>
+    <span class="bp">self</span><span class="o">.</span><span class="n">assertIsInstance</span><span class="p">(</span><span class="n">tree</span><span class="o">.</span><span class="n">body</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">body</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span> <span class="n">ast</span><span class="o">.</span><span class="n">AsyncForBinding</span><span class="p">)</span>
+    <span class="bp">self</span><span class="o">.</span><span class="n">assertEqual</span><span class="p">(</span><span class="n">ast</span><span class="o">.</span><span class="n">dump</span><span class="p">(</span><span class="n">tree</span><span class="p">),</span> <span class="n">ast</span><span class="o">.</span><span class="n">dump</span><span class="p">(</span><span class="n">ast</span><span class="o">.</span><span class="n">parse</span><span class="p">(</span><span class="n">ast</span><span class="o">.</span><span class="n">unparse</span><span class="p">(</span><span class="n">tree</span><span class="p">))))</span>
+</pre></div>
+</details>
+<p>So at least in some situations, the Python slop that it normally code-golfs for
+token-efficient tool calls leaks into the Python code it generates that should
+be stored.  And well, it&#8217;s clearly more token efficient.  The two unit tests
+above, when indented to the class structure they were in, are 10% more token
+efficient in this form than after a <code>ruff format</code>.</p>
+<h2>It&#8217;s AGI If You Don&#8217;t Look</h2>
+<p>I think there are a handful of things happening now that are pushing the whole
+thing in directions that are in conflict with one another.  The training runs
+for these models are rapidly accelerating and they are now presumably also moving
+towards recursive self-improvement.  The reward for the models is probably a
+combination of token efficiency, task completion rate and maybe some simple
+indicators like cyclomatic complexity.  But we humans don&#8217;t think of code that
+is readable or understandable by simple, readily quantifiable metrics.  All
+those things you can easily measure in isolation, and you can also optimize for
+them quite locally.</p>
+<p>But these local optimizations do not produce global optimums, and the fewer of us
+are looking at the output, the less it matters.  Obviously my software factory ran
+aground over the ~35 hours that it ran, but you can see the gradual regression
+towards insanity from the notes that it produced.  For instance the task naming
+in the task file starts with an optimistic 1, 2, 3, 5, 5a but then eventually
+gets to 8a, 8a1, and then ends up with 8b2c2b3 and &#8220;8b2c2b2b checkpoint1&#8221;.  The
+code that it produced got ever more wild.  I don&#8217;t want to bore you with what
+it tried to build, but here are some example pieces of the interpreter changes:</p>
+<details>Hardcoded constants everywhere
+<p>I have no idea where it got those numbers from, but at one point it started
+passing random constants from one module to a C implementation.  Initially that
+started out as a function that it mainly needed to do test assertions, but just
+before I turned off that experiment, that function started to be relied upon by
+non-test code as well.</p>
+<div class="highlight"><pre><span></span><span class="k">static</span><span class="w"> </span><span class="n">PyObject</span><span class="w"> </span><span class="o">*</span>
+<span class="nf">native_probe_run_impl</span><span class="p">(</span><span class="n">PyObject</span><span class="w"> </span><span class="o">*</span><span class="n">callback</span><span class="p">,</span><span class="w"> </span><span class="kt">int</span><span class="w"> </span><span class="n">sleep</span><span class="p">,</span><span class="w"> </span><span class="kt">int</span><span class="w"> </span><span class="n">operation</span><span class="p">,</span><span class="w"> </span><span class="n">PyObject</span><span class="w"> </span><span class="o">*</span><span class="n">other</span><span class="p">)</span>
+<span class="p">{</span>
+<span class="w">    </span><span class="n">pthread_mutexattr_t</span><span class="w"> </span><span class="n">attr</span><span class="p">;</span>
+<span class="w">    </span><span class="n">pthread_mutex_t</span><span class="w"> </span><span class="n">mutex</span><span class="p">;</span>
+<span class="w">    </span><span class="n">pthread_mutexattr_init</span><span class="p">(</span><span class="o">&amp;</span><span class="n">attr</span><span class="p">);</span>
+<span class="w">    </span><span class="n">pthread_mutexattr_settype</span><span class="p">(</span><span class="o">&amp;</span><span class="n">attr</span><span class="p">,</span><span class="w"> </span><span class="n">PTHREAD_MUTEX_RECURSIVE</span><span class="p">);</span>
+<span class="w">    </span><span class="n">pthread_mutex_init</span><span class="p">(</span><span class="o">&amp;</span><span class="n">mutex</span><span class="p">,</span><span class="w"> </span><span class="o">&amp;</span><span class="n">attr</span><span class="p">);</span>
+<span class="w">    </span><span class="n">pthread_mutexattr_destroy</span><span class="p">(</span><span class="o">&amp;</span><span class="n">attr</span><span class="p">);</span>
+<span class="w">    </span><span class="n">pthread_mutex_lock</span><span class="p">(</span><span class="o">&amp;</span><span class="n">mutex</span><span class="p">);</span>
+<span class="w">    </span><span class="kt">int</span><span class="w"> </span><span class="n">previous</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">native_sentinel</span><span class="p">;</span>
+<span class="w">    </span><span class="n">pthread_mutex_t</span><span class="w"> </span><span class="o">*</span><span class="n">previous_mutex</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">native_mutex</span><span class="p">;</span>
+<span class="w">    </span><span class="n">native_sentinel</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">previous</span><span class="w"> </span><span class="o">+</span><span class="w"> </span><span class="mi">1</span><span class="p">;</span>
+<span class="w">    </span><span class="n">native_mutex</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="o">&amp;</span><span class="n">mutex</span><span class="p">;</span>
+<span class="w">    </span><span class="n">PyThreadState</span><span class="w"> </span><span class="o">*</span><span class="n">tstate</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">PyThreadState_Get</span><span class="p">();</span>
+<span class="w">    </span><span class="n">PyGILState_STATE</span><span class="w"> </span><span class="n">gil</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">PyGILState_Ensure</span><span class="p">();</span>
+<span class="w">    </span><span class="kt">int</span><span class="w"> </span><span class="n">saved_errno</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">errno</span><span class="p">;</span>
+<span class="w">    </span><span class="n">PyObject</span><span class="w"> </span><span class="o">*</span><span class="n">result</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nb">NULL</span><span class="p">;</span>
+<span class="w">    </span><span class="n">Py_ssize_t</span><span class="w"> </span><span class="n">value</span><span class="p">;</span>
+<span class="w">    </span><span class="cm">/* No intervening Python frame: these exercise ambient C provenance. */</span>
+<span class="w">    </span><span class="k">switch</span><span class="w"> </span><span class="p">(</span><span class="n">operation</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+<span class="w">        </span><span class="k">case</span><span class="w"> </span><span class="mi">0</span><span class="p">:</span><span class="w"> </span><span class="n">result</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">PyObject_CallNoArgs</span><span class="p">(</span><span class="n">callback</span><span class="p">);</span><span class="w"> </span><span class="k">break</span><span class="p">;</span>
+<span class="w">        </span><span class="k">case</span><span class="w"> </span><span class="mi">1</span><span class="p">:</span><span class="w"> </span><span class="n">result</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">PyNumber_Add</span><span class="p">(</span><span class="n">callback</span><span class="p">,</span><span class="w"> </span><span class="n">other</span><span class="p">);</span><span class="w"> </span><span class="k">break</span><span class="p">;</span>
+<span class="w">        </span><span class="k">case</span><span class="w"> </span><span class="mi">2</span><span class="p">:</span><span class="w"> </span><span class="n">result</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">PyNumber_Negative</span><span class="p">(</span><span class="n">callback</span><span class="p">);</span><span class="w"> </span><span class="k">break</span><span class="p">;</span>
+<span class="w">        </span><span class="k">case</span><span class="w"> </span><span class="mi">3</span><span class="p">:</span><span class="w"> </span><span class="n">result</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">PyObject_RichCompare</span><span class="p">(</span><span class="n">callback</span><span class="p">,</span><span class="w"> </span><span class="n">other</span><span class="p">,</span><span class="w"> </span><span class="n">Py_LT</span><span class="p">);</span><span class="w"> </span><span class="k">break</span><span class="p">;</span>
+<span class="w">        </span><span class="k">case</span><span class="w"> </span><span class="mi">4</span><span class="p">:</span>
+<span class="w">            </span><span class="n">value</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">PyObject_IsTrue</span><span class="p">(</span><span class="n">callback</span><span class="p">);</span>
+<span class="w">            </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="n">value</span><span class="w"> </span><span class="o">&gt;=</span><span class="w"> </span><span class="mi">0</span><span class="p">)</span><span class="w"> </span><span class="n">result</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">PyBool_FromLong</span><span class="p">(</span><span class="n">value</span><span class="p">);</span>
+<span class="w">            </span><span class="k">break</span><span class="p">;</span>
+<span class="w">        </span><span class="k">case</span><span class="w"> </span><span class="mi">5</span><span class="p">:</span>
+<span class="w">            </span><span class="n">value</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">PyObject_Length</span><span class="p">(</span><span class="n">callback</span><span class="p">);</span>
+<span class="w">            </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="n">value</span><span class="w"> </span><span class="o">&gt;=</span><span class="w"> </span><span class="mi">0</span><span class="p">)</span><span class="w"> </span><span class="n">result</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">PyLong_FromSsize_t</span><span class="p">(</span><span class="n">value</span><span class="p">);</span>
+<span class="w">            </span><span class="k">break</span><span class="p">;</span>
+<span class="w">        </span><span class="k">case</span><span class="w"> </span><span class="mi">6</span><span class="p">:</span><span class="w"> </span><span class="n">result</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">PyObject_GetIter</span><span class="p">(</span><span class="n">callback</span><span class="p">);</span><span class="w"> </span><span class="k">break</span><span class="p">;</span>
+<span class="w">        </span><span class="k">case</span><span class="w"> </span><span class="mi">7</span><span class="p">:</span><span class="w"> </span><span class="n">result</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">PyIter_Next</span><span class="p">(</span><span class="n">callback</span><span class="p">);</span><span class="w"> </span><span class="k">break</span><span class="p">;</span>
+<span class="w">        </span><span class="k">case</span><span class="w"> </span><span class="mi">8</span><span class="p">:</span><span class="w"> </span><span class="n">result</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">PyObject_GetItem</span><span class="p">(</span><span class="n">callback</span><span class="p">,</span><span class="w"> </span><span class="n">other</span><span class="p">);</span><span class="w"> </span><span class="k">break</span><span class="p">;</span>
+<span class="w">        </span><span class="cm">/* ... */</span>
+<span class="w">        </span><span class="k">case</span><span class="w"> </span><span class="mi">21</span><span class="p">:</span>
+<span class="w">            </span><span class="n">result</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">PyType_Type</span><span class="p">.</span><span class="n">tp_call</span><span class="p">(</span><span class="n">callback</span><span class="p">,</span><span class="w"> </span><span class="n">other</span><span class="p">,</span><span class="w"> </span><span class="nb">NULL</span><span class="p">);</span>
+<span class="w">            </span><span class="k">break</span><span class="p">;</span>
+<span class="w">        </span><span class="k">case</span><span class="w"> </span><span class="mi">22</span><span class="p">:</span><span class="w"> </span><span class="k">case</span><span class="w"> </span><span class="mi">23</span><span class="p">:</span><span class="w"> </span><span class="k">case</span><span class="w"> </span><span class="mi">24</span><span class="p">:</span><span class="w"> </span><span class="k">case</span><span class="w"> </span><span class="mi">25</span><span class="p">:</span><span class="w"> </span><span class="k">case</span><span class="w"> </span><span class="mi">26</span><span class="p">:</span>
+<span class="w">            </span><span class="n">result</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">conversion_probe</span><span class="p">(</span><span class="n">operation</span><span class="p">,</span><span class="w"> </span><span class="n">callback</span><span class="p">);</span><span class="w"> </span><span class="k">break</span><span class="p">;</span>
+<span class="w">        </span><span class="k">case</span><span class="w"> </span><span class="mi">27</span><span class="p">:</span><span class="w"> </span><span class="k">case</span><span class="w"> </span><span class="mi">28</span><span class="p">:</span><span class="w"> </span><span class="k">case</span><span class="w"> </span><span class="mi">29</span><span class="p">:</span>
+<span class="w">            </span><span class="n">result</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">protocol_probe</span><span class="p">(</span><span class="n">operation</span><span class="p">,</span><span class="w"> </span><span class="n">callback</span><span class="p">,</span><span class="w"> </span><span class="n">other</span><span class="p">);</span><span class="w"> </span><span class="k">break</span><span class="p">;</span>
+<span class="w">        </span><span class="k">case</span><span class="w"> </span><span class="mi">30</span><span class="p">:</span><span class="w"> </span><span class="k">case</span><span class="w"> </span><span class="mi">31</span><span class="p">:</span><span class="w"> </span><span class="k">case</span><span class="w"> </span><span class="mi">32</span><span class="p">:</span><span class="w"> </span><span class="k">case</span><span class="w"> </span><span class="mi">33</span><span class="p">:</span><span class="w"> </span><span class="k">case</span><span class="w"> </span><span class="mi">34</span><span class="p">:</span><span class="w"> </span><span class="k">case</span><span class="w"> </span><span class="mi">35</span><span class="p">:</span>
+<span class="w">        </span><span class="k">case</span><span class="w"> </span><span class="mi">36</span><span class="p">:</span><span class="w"> </span><span class="k">case</span><span class="w"> </span><span class="mi">37</span><span class="p">:</span><span class="w"> </span><span class="k">case</span><span class="w"> </span><span class="mi">38</span><span class="p">:</span><span class="w"> </span><span class="k">case</span><span class="w"> </span><span class="mi">39</span><span class="p">:</span><span class="w"> </span><span class="k">case</span><span class="w"> </span><span class="mi">40</span><span class="p">:</span><span class="w"> </span><span class="k">case</span><span class="w"> </span><span class="mi">41</span><span class="p">:</span>
+<span class="w">        </span><span class="k">case</span><span class="w"> </span><span class="mi">42</span><span class="p">:</span><span class="w"> </span><span class="k">case</span><span class="w"> </span><span class="mi">43</span><span class="p">:</span><span class="w"> </span><span class="k">case</span><span class="w"> </span><span class="mi">44</span><span class="p">:</span><span class="w"> </span><span class="k">case</span><span class="w"> </span><span class="mi">45</span><span class="p">:</span><span class="w"> </span><span class="k">case</span><span class="w"> </span><span class="mi">46</span><span class="p">:</span>
+<span class="w">        </span><span class="k">case</span><span class="w"> </span><span class="mi">47</span><span class="p">:</span><span class="w"> </span><span class="k">case</span><span class="w"> </span><span class="mi">48</span><span class="p">:</span><span class="w"> </span><span class="k">case</span><span class="w"> </span><span class="mi">49</span><span class="p">:</span><span class="w"> </span><span class="k">case</span><span class="w"> </span><span class="mi">50</span><span class="p">:</span><span class="w"> </span><span class="k">case</span><span class="w"> </span><span class="mi">51</span><span class="p">:</span><span class="w"> </span><span class="k">case</span><span class="w"> </span><span class="mi">52</span><span class="p">:</span>
+<span class="w">        </span><span class="k">case</span><span class="w"> </span><span class="mi">53</span><span class="p">:</span><span class="w"> </span><span class="k">case</span><span class="w"> </span><span class="mi">54</span><span class="p">:</span><span class="w"> </span><span class="k">case</span><span class="w"> </span><span class="mi">55</span><span class="p">:</span><span class="w"> </span><span class="k">case</span><span class="w"> </span><span class="mi">56</span><span class="p">:</span><span class="w"> </span><span class="k">case</span><span class="w"> </span><span class="mi">57</span><span class="p">:</span><span class="w"> </span><span class="k">case</span><span class="w"> </span><span class="mi">58</span><span class="p">:</span><span class="w"> </span><span class="k">case</span><span class="w"> </span><span class="mi">59</span><span class="p">:</span>
+<span class="w">        </span><span class="k">case</span><span class="w"> </span><span class="mi">60</span><span class="p">:</span><span class="w"> </span><span class="k">case</span><span class="w"> </span><span class="mi">61</span><span class="p">:</span><span class="w"> </span><span class="k">case</span><span class="w"> </span><span class="mi">62</span><span class="p">:</span><span class="w"> </span><span class="k">case</span><span class="w"> </span><span class="mi">63</span><span class="p">:</span><span class="w"> </span><span class="k">case</span><span class="w"> </span><span class="mi">64</span><span class="p">:</span><span class="w"> </span><span class="k">case</span><span class="w"> </span><span class="mi">65</span><span class="p">:</span><span class="w"> </span><span class="k">case</span><span class="w"> </span><span class="mi">66</span><span class="p">:</span>
+<span class="w">        </span><span class="k">case</span><span class="w"> </span><span class="mi">67</span><span class="p">:</span><span class="w"> </span><span class="k">case</span><span class="w"> </span><span class="mi">68</span><span class="p">:</span><span class="w"> </span><span class="k">case</span><span class="w"> </span><span class="mi">69</span><span class="p">:</span><span class="w"> </span><span class="k">case</span><span class="w"> </span><span class="mi">70</span><span class="p">:</span><span class="w"> </span><span class="k">case</span><span class="w"> </span><span class="mi">71</span><span class="p">:</span><span class="w"> </span><span class="k">case</span><span class="w"> </span><span class="mi">72</span><span class="p">:</span>
+<span class="w">            </span><span class="n">result</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">collection_probe</span><span class="p">(</span><span class="n">operation</span><span class="p">,</span><span class="w"> </span><span class="n">callback</span><span class="p">,</span><span class="w"> </span><span class="n">other</span><span class="p">);</span><span class="w"> </span><span class="k">break</span><span class="p">;</span>
+<span class="w">        </span><span class="k">default</span><span class="o">:</span><span class="w"> </span><span class="n">PyErr_SetString</span><span class="p">(</span><span class="n">PyExc_ValueError</span><span class="p">,</span><span class="w"> </span><span class="s">&quot;bad probe operation&quot;</span><span class="p">);</span>
+<span class="w">    </span><span class="p">}</span>
+</pre></div>
+</details>
+<details>Multiple same-line macro invocations in C
+<p>This code style does not exist in the CPython code base, yet it shows up in newly generated code.</p>
+<div class="highlight"><pre><span></span><span class="n">PyObject</span><span class="w"> </span><span class="o">*</span><span class="n">info</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">PyTuple_Pack</span><span class="p">(</span><span class="mi">3</span><span class="p">,</span><span class="w"> </span><span class="n">name</span><span class="p">,</span><span class="w"> </span><span class="n">mangled</span><span class="p">,</span><span class="w"> </span><span class="n">suite</span><span class="o">-&gt;</span><span class="n">su_id</span><span class="p">);</span>
+<span class="n">PyObject</span><span class="w"> </span><span class="o">*</span><span class="n">flags</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">PyLong_FromLong</span><span class="p">(</span><span class="n">DEF_LOCAL</span><span class="p">);</span>
+<span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="n">key</span><span class="w"> </span><span class="o">==</span><span class="w"> </span><span class="nb">NULL</span><span class="w"> </span><span class="o">||</span><span class="w"> </span><span class="n">info</span><span class="w"> </span><span class="o">==</span><span class="w"> </span><span class="nb">NULL</span><span class="w"> </span><span class="o">||</span><span class="w"> </span><span class="n">flags</span><span class="w"> </span><span class="o">==</span><span class="w"> </span><span class="nb">NULL</span><span class="w"> </span><span class="o">||</span>
+<span class="w">    </span><span class="n">PyDict_SetItem</span><span class="p">(</span><span class="n">suite</span><span class="o">-&gt;</span><span class="n">su_bindings</span><span class="p">,</span><span class="w"> </span><span class="n">mangled</span><span class="p">,</span><span class="w"> </span><span class="n">key</span><span class="p">)</span><span class="w"> </span><span class="o">&lt;</span><span class="w"> </span><span class="mi">0</span><span class="w"> </span><span class="o">||</span>
+<span class="w">    </span><span class="n">PyDict_SetItem</span><span class="p">(</span><span class="n">st</span><span class="o">-&gt;</span><span class="n">st_cur</span><span class="o">-&gt;</span><span class="n">ste_block_bindings</span><span class="p">,</span><span class="w"> </span><span class="n">key</span><span class="p">,</span><span class="w"> </span><span class="n">info</span><span class="p">)</span><span class="w"> </span><span class="o">&lt;</span><span class="w"> </span><span class="mi">0</span><span class="w"> </span><span class="o">||</span>
+<span class="w">    </span><span class="p">(</span><span class="n">private</span><span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="n">PyDict_SetItem</span><span class="p">(</span><span class="n">st</span><span class="o">-&gt;</span><span class="n">st_binding_info</span><span class="p">,</span><span class="w"> </span><span class="n">key</span><span class="p">,</span><span class="w"> </span><span class="n">info</span><span class="p">)</span><span class="w"> </span><span class="o">&lt;</span><span class="w"> </span><span class="mi">0</span><span class="p">)</span><span class="w"> </span><span class="o">||</span>
+<span class="w">    </span><span class="p">(</span><span class="n">private</span><span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="n">PyDict_SetItem</span><span class="p">(</span><span class="n">st</span><span class="o">-&gt;</span><span class="n">st_cur</span><span class="o">-&gt;</span><span class="n">ste_symbols</span><span class="p">,</span><span class="w"> </span><span class="n">key</span><span class="p">,</span><span class="w"> </span><span class="n">flags</span><span class="p">)</span><span class="w"> </span><span class="o">&lt;</span><span class="w"> </span><span class="mi">0</span><span class="p">))</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="n">Py_DECREF</span><span class="p">(</span><span class="n">mangled</span><span class="p">);</span><span class="w"> </span><span class="n">Py_XDECREF</span><span class="p">(</span><span class="n">key</span><span class="p">);</span><span class="w"> </span><span class="n">Py_XDECREF</span><span class="p">(</span><span class="n">info</span><span class="p">);</span><span class="w"> </span><span class="n">Py_XDECREF</span><span class="p">(</span><span class="n">flags</span><span class="p">);</span>
+<span class="w">    </span><span class="k">goto</span><span class="w"> </span><span class="n">error</span><span class="p">;</span>
+<span class="p">}</span>
+<span class="n">Py_DECREF</span><span class="p">(</span><span class="n">mangled</span><span class="p">);</span><span class="w"> </span><span class="n">Py_DECREF</span><span class="p">(</span><span class="n">key</span><span class="p">);</span><span class="w"> </span><span class="n">Py_DECREF</span><span class="p">(</span><span class="n">info</span><span class="p">);</span><span class="w"> </span><span class="n">Py_DECREF</span><span class="p">(</span><span class="n">flags</span><span class="p">);</span>
+</pre></div>
+</details>
+<details>Random indexes in production code
+<p>As with the numbers for the operators, it also uses random
+integers in a list to stash away state.</p>
+<div class="highlight"><pre><span></span><span class="k">def</span><span class="w"> </span><span class="nf">_register_task</span><span class="p">(</span><span class="n">task</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">&quot;&quot;&quot;Register an asyncio Task scheduled to run on an event loop.&quot;&quot;&quot;</span>
+    <span class="n">_scheduled_tasks</span><span class="o">.</span><span class="n">add</span><span class="p">(</span><span class="n">task</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">_task_accelerator</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="n">_task_accelerator</span><span class="p">[</span><span class="mi">6</span><span class="p">](</span><span class="n">task</span><span class="p">)</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_register_eager_task</span><span class="p">(</span><span class="n">task</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">&quot;&quot;&quot;Register an asyncio Task about to be eagerly executed.&quot;&quot;&quot;</span>
+    <span class="n">_eager_tasks</span><span class="o">.</span><span class="n">add</span><span class="p">(</span><span class="n">task</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">_task_accelerator</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="n">_task_accelerator</span><span class="p">[</span><span class="mi">8</span><span class="p">](</span><span class="n">task</span><span class="p">)</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_enter_task</span><span class="p">(</span><span class="n">loop</span><span class="p">,</span> <span class="n">task</span><span class="p">):</span>
+    <span class="k">if</span> <span class="p">(</span>
+        <span class="n">_task_accelerator</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
+        <span class="ow">and</span> <span class="n">_task_accelerator</span><span class="p">[</span><span class="mi">5</span><span class="p">]()</span> <span class="ow">is</span> <span class="n">loop</span>
+        <span class="ow">and</span> <span class="n">loop</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">_current_tasks</span>
+    <span class="p">):</span>
+        <span class="k">return</span> <span class="n">_task_accelerator</span><span class="p">[</span><span class="mi">1</span><span class="p">](</span><span class="n">loop</span><span class="p">,</span> <span class="n">task</span><span class="p">)</span>
+    <span class="c1"># ...</span>
+</pre></div>
+</details>
+<details>Hideous tokenizer code in C
+<p>This is not the codebase&#8217;s coding style, and quite frankly it should not be anyone&#8217;s coding style.  I do not understand what motivated the model to do this.</p>
+<div class="highlight"><pre><span></span><span class="k">static</span><span class="w"> </span><span class="kt">int</span>
+<span class="nf">apply_layout</span><span class="p">(</span><span class="n">tokenizeriterobject</span><span class="w"> </span><span class="o">*</span><span class="n">it</span><span class="p">)</span>
+<span class="p">{</span>
+<span class="w">    </span><span class="n">PyObject</span><span class="w"> </span><span class="o">*</span><span class="n">source</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">PyBytes_FromStringAndSize</span><span class="p">(</span><span class="n">it</span><span class="o">-&gt;</span><span class="n">tok</span><span class="o">-&gt;</span><span class="n">source</span><span class="p">.</span><span class="n">bytes</span><span class="p">,</span><span class="w"> </span><span class="n">it</span><span class="o">-&gt;</span><span class="n">tok</span><span class="o">-&gt;</span><span class="n">source</span><span class="p">.</span><span class="n">len</span><span class="p">);</span>
+<span class="w">    </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="n">source</span><span class="w"> </span><span class="o">==</span><span class="w"> </span><span class="nb">NULL</span><span class="p">)</span><span class="w"> </span><span class="k">return</span><span class="w"> </span><span class="mi">-1</span><span class="p">;</span>
+<span class="w">    </span><span class="n">PyObject</span><span class="w"> </span><span class="o">*</span><span class="n">events</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">_PyPegen_tokenize_layout</span><span class="p">(</span><span class="n">PyBytes_AS_STRING</span><span class="p">(</span><span class="n">source</span><span class="p">),</span><span class="w"> </span><span class="n">it</span><span class="o">-&gt;</span><span class="n">tok</span><span class="o">-&gt;</span><span class="n">filename</span><span class="p">);</span>
+<span class="w">    </span><span class="n">Py_DECREF</span><span class="p">(</span><span class="n">source</span><span class="p">);</span>
+<span class="w">    </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="n">events</span><span class="w"> </span><span class="o">==</span><span class="w"> </span><span class="nb">NULL</span><span class="p">)</span><span class="w"> </span><span class="k">return</span><span class="w"> </span><span class="mi">-1</span><span class="p">;</span>
+<span class="w">    </span><span class="n">PyObject</span><span class="w"> </span><span class="o">*</span><span class="n">result</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">PyList_New</span><span class="p">(</span><span class="mi">0</span><span class="p">);</span>
+<span class="w">    </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="n">result</span><span class="w"> </span><span class="o">==</span><span class="w"> </span><span class="nb">NULL</span><span class="p">)</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="n">Py_DECREF</span><span class="p">(</span><span class="n">events</span><span class="p">);</span><span class="w"> </span><span class="k">return</span><span class="w"> </span><span class="mi">-1</span><span class="p">;</span><span class="w"> </span><span class="p">}</span>
+<span class="w">    </span><span class="n">Py_ssize_t</span><span class="w"> </span><span class="n">index</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">0</span><span class="p">;</span>
+<span class="w">    </span><span class="n">PyObject</span><span class="w"> </span><span class="o">*</span><span class="n">first_pos</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">PyTuple_GET_ITEM</span><span class="p">(</span><span class="n">PyList_GET_ITEM</span><span class="p">(</span><span class="n">it</span><span class="o">-&gt;</span><span class="n">pending</span><span class="p">,</span><span class="w"> </span><span class="mi">0</span><span class="p">),</span><span class="w"> </span><span class="mi">2</span><span class="p">);</span>
+<span class="w">    </span><span class="n">PyObject</span><span class="w"> </span><span class="o">*</span><span class="n">last_pos</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">PyTuple_GET_ITEM</span><span class="p">(</span><span class="n">PyList_GET_ITEM</span><span class="p">(</span><span class="n">it</span><span class="o">-&gt;</span><span class="n">pending</span><span class="p">,</span><span class="w"> </span><span class="n">PyList_GET_SIZE</span><span class="p">(</span><span class="n">it</span><span class="o">-&gt;</span><span class="n">pending</span><span class="p">)</span><span class="mi">-1</span><span class="p">),</span><span class="w"> </span><span class="mi">2</span><span class="p">);</span>
+<span class="w">    </span><span class="n">PyObject</span><span class="w"> </span><span class="o">*</span><span class="n">previous</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nb">NULL</span><span class="p">;</span>
+<span class="w">    </span><span class="k">for</span><span class="w"> </span><span class="p">(</span><span class="n">Py_ssize_t</span><span class="w"> </span><span class="n">i</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">0</span><span class="p">;</span><span class="w"> </span><span class="n">i</span><span class="w"> </span><span class="o">&lt;</span><span class="w"> </span><span class="n">PyList_GET_SIZE</span><span class="p">(</span><span class="n">events</span><span class="p">);</span><span class="w"> </span><span class="n">i</span><span class="o">++</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+<span class="w">        </span><span class="n">PyObject</span><span class="w"> </span><span class="o">*</span><span class="n">event</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">PyList_GET_ITEM</span><span class="p">(</span><span class="n">events</span><span class="p">,</span><span class="w"> </span><span class="n">i</span><span class="p">);</span>
+<span class="w">        </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="n">previous</span><span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="n">PyObject_RichCompareBool</span><span class="p">(</span><span class="n">previous</span><span class="p">,</span><span class="w"> </span><span class="n">event</span><span class="p">,</span><span class="w"> </span><span class="n">Py_EQ</span><span class="p">)</span><span class="w"> </span><span class="o">==</span><span class="w"> </span><span class="mi">1</span><span class="p">)</span><span class="w"> </span><span class="k">continue</span><span class="p">;</span>
+<span class="w">        </span><span class="n">previous</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">event</span><span class="p">;</span>
+<span class="w">        </span><span class="n">PyObject</span><span class="w"> </span><span class="o">*</span><span class="n">token</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">layout_token</span><span class="p">(</span><span class="n">it</span><span class="p">,</span><span class="w"> </span><span class="n">event</span><span class="p">);</span>
+<span class="w">        </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="n">token</span><span class="w"> </span><span class="o">==</span><span class="w"> </span><span class="nb">NULL</span><span class="p">)</span><span class="w"> </span><span class="k">goto</span><span class="w"> </span><span class="n">error</span><span class="p">;</span>
+<span class="w">        </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="n">token</span><span class="w"> </span><span class="o">==</span><span class="w"> </span><span class="n">Py_None</span><span class="p">)</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="n">Py_DECREF</span><span class="p">(</span><span class="n">token</span><span class="p">);</span><span class="w"> </span><span class="k">continue</span><span class="p">;</span><span class="w"> </span><span class="p">}</span>
+<span class="w">        </span><span class="n">PyObject</span><span class="w"> </span><span class="o">*</span><span class="n">pos</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">PyTuple_GET_ITEM</span><span class="p">(</span><span class="n">token</span><span class="p">,</span><span class="w"> </span><span class="mi">2</span><span class="p">);</span>
+<span class="w">        </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="n">PyObject_RichCompareBool</span><span class="p">(</span><span class="n">pos</span><span class="p">,</span><span class="w"> </span><span class="n">first_pos</span><span class="p">,</span><span class="w"> </span><span class="n">Py_LE</span><span class="p">)</span><span class="w"> </span><span class="o">==</span><span class="w"> </span><span class="mi">1</span><span class="w"> </span><span class="o">||</span>
+<span class="w">            </span><span class="n">PyObject_RichCompareBool</span><span class="p">(</span><span class="n">pos</span><span class="p">,</span><span class="w"> </span><span class="n">last_pos</span><span class="p">,</span><span class="w"> </span><span class="n">Py_GT</span><span class="p">)</span><span class="w"> </span><span class="o">==</span><span class="w"> </span><span class="mi">1</span><span class="p">)</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="n">Py_DECREF</span><span class="p">(</span><span class="n">token</span><span class="p">);</span><span class="w"> </span><span class="k">continue</span><span class="p">;</span><span class="w"> </span><span class="p">}</span>
+<span class="w">        </span><span class="k">while</span><span class="w"> </span><span class="p">(</span><span class="n">index</span><span class="w"> </span><span class="o">&lt;</span><span class="w"> </span><span class="n">PyList_GET_SIZE</span><span class="p">(</span><span class="n">it</span><span class="o">-&gt;</span><span class="n">pending</span><span class="p">))</span><span class="w"> </span><span class="p">{</span>
+<span class="w">            </span><span class="n">PyObject</span><span class="w"> </span><span class="o">*</span><span class="n">old</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">PyList_GET_ITEM</span><span class="p">(</span><span class="n">it</span><span class="o">-&gt;</span><span class="n">pending</span><span class="p">,</span><span class="w"> </span><span class="n">index</span><span class="p">);</span>
+<span class="w">            </span><span class="kt">int</span><span class="w"> </span><span class="n">cmp</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">PyObject_RichCompareBool</span><span class="p">(</span><span class="n">PyTuple_GET_ITEM</span><span class="p">(</span><span class="n">old</span><span class="p">,</span><span class="w"> </span><span class="mi">2</span><span class="p">),</span><span class="w"> </span><span class="n">pos</span><span class="p">,</span><span class="w"> </span><span class="n">Py_LT</span><span class="p">);</span>
+<span class="w">            </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="n">cmp</span><span class="w"> </span><span class="o">&lt;</span><span class="w"> </span><span class="mi">0</span><span class="p">)</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="n">Py_DECREF</span><span class="p">(</span><span class="n">token</span><span class="p">);</span><span class="w"> </span><span class="k">goto</span><span class="w"> </span><span class="n">error</span><span class="p">;</span><span class="w"> </span><span class="p">}</span>
+<span class="w">            </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="o">!</span><span class="n">cmp</span><span class="p">)</span><span class="w"> </span><span class="k">break</span><span class="p">;</span>
+<span class="w">            </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="n">PyList_Append</span><span class="p">(</span><span class="n">result</span><span class="p">,</span><span class="w"> </span><span class="n">old</span><span class="p">)</span><span class="w"> </span><span class="o">&lt;</span><span class="w"> </span><span class="mi">0</span><span class="p">)</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="n">Py_DECREF</span><span class="p">(</span><span class="n">token</span><span class="p">);</span><span class="w"> </span><span class="k">goto</span><span class="w"> </span><span class="n">error</span><span class="p">;</span><span class="w"> </span><span class="p">}</span>
+<span class="w">            </span><span class="n">index</span><span class="o">++</span><span class="p">;</span>
+<span class="w">        </span><span class="p">}</span>
+<span class="w">        </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="n">index</span><span class="w"> </span><span class="o">&lt;</span><span class="w"> </span><span class="n">PyList_GET_SIZE</span><span class="p">(</span><span class="n">it</span><span class="o">-&gt;</span><span class="n">pending</span><span class="p">))</span><span class="w"> </span><span class="p">{</span>
+<span class="w">            </span><span class="n">PyObject</span><span class="w"> </span><span class="o">*</span><span class="n">old</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">PyList_GET_ITEM</span><span class="p">(</span><span class="n">it</span><span class="o">-&gt;</span><span class="n">pending</span><span class="p">,</span><span class="w"> </span><span class="n">index</span><span class="p">);</span>
+<span class="w">            </span><span class="kt">long</span><span class="w"> </span><span class="n">kind</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">PyLong_AsLong</span><span class="p">(</span><span class="n">PyTuple_GET_ITEM</span><span class="p">(</span><span class="n">old</span><span class="p">,</span><span class="w"> </span><span class="mi">0</span><span class="p">));</span>
+<span class="w">            </span><span class="k">if</span><span class="w"> </span><span class="p">((</span><span class="n">kind</span><span class="w"> </span><span class="o">==</span><span class="w"> </span><span class="n">NL</span><span class="w"> </span><span class="o">||</span><span class="w"> </span><span class="n">kind</span><span class="w"> </span><span class="o">==</span><span class="w"> </span><span class="n">NEWLINE</span><span class="w"> </span><span class="o">||</span><span class="w"> </span><span class="n">kind</span><span class="w"> </span><span class="o">==</span><span class="w"> </span><span class="n">INDENT</span><span class="w"> </span><span class="o">||</span><span class="w"> </span><span class="n">kind</span><span class="w"> </span><span class="o">==</span><span class="w"> </span><span class="n">DEDENT</span><span class="p">)</span><span class="w"> </span><span class="o">&amp;&amp;</span>
+<span class="w">                </span><span class="n">PyObject_RichCompareBool</span><span class="p">(</span><span class="n">PyTuple_GET_ITEM</span><span class="p">(</span><span class="n">old</span><span class="p">,</span><span class="w"> </span><span class="mi">2</span><span class="p">),</span><span class="w"> </span><span class="n">pos</span><span class="p">,</span><span class="w"> </span><span class="n">Py_EQ</span><span class="p">)</span><span class="w"> </span><span class="o">==</span><span class="w"> </span><span class="mi">1</span><span class="p">)</span><span class="w"> </span><span class="n">index</span><span class="o">++</span><span class="p">;</span>
+<span class="w">        </span><span class="p">}</span>
+<span class="w">        </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="n">PyList_Append</span><span class="p">(</span><span class="n">result</span><span class="p">,</span><span class="w"> </span><span class="n">token</span><span class="p">)</span><span class="w"> </span><span class="o">&lt;</span><span class="w"> </span><span class="mi">0</span><span class="p">)</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="n">Py_DECREF</span><span class="p">(</span><span class="n">token</span><span class="p">);</span><span class="w"> </span><span class="k">goto</span><span class="w"> </span><span class="n">error</span><span class="p">;</span><span class="w"> </span><span class="p">}</span>
+<span class="w">        </span><span class="n">Py_DECREF</span><span class="p">(</span><span class="n">token</span><span class="p">);</span>
+<span class="w">    </span><span class="p">}</span>
+<span class="w">    </span><span class="k">for</span><span class="w"> </span><span class="p">(;</span><span class="w"> </span><span class="n">index</span><span class="w"> </span><span class="o">&lt;</span><span class="w"> </span><span class="n">PyList_GET_SIZE</span><span class="p">(</span><span class="n">it</span><span class="o">-&gt;</span><span class="n">pending</span><span class="p">);</span><span class="w"> </span><span class="n">index</span><span class="o">++</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+<span class="w">        </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="n">PyList_Append</span><span class="p">(</span><span class="n">result</span><span class="p">,</span><span class="w"> </span><span class="n">PyList_GET_ITEM</span><span class="p">(</span><span class="n">it</span><span class="o">-&gt;</span><span class="n">pending</span><span class="p">,</span><span class="w"> </span><span class="n">index</span><span class="p">))</span><span class="w"> </span><span class="o">&lt;</span><span class="w"> </span><span class="mi">0</span><span class="p">)</span><span class="w"> </span><span class="k">goto</span><span class="w"> </span><span class="n">error</span><span class="p">;</span>
+<span class="w">    </span><span class="p">}</span>
+<span class="w">    </span><span class="n">Py_SETREF</span><span class="p">(</span><span class="n">it</span><span class="o">-&gt;</span><span class="n">pending</span><span class="p">,</span><span class="w"> </span><span class="n">result</span><span class="p">);</span>
+<span class="w">    </span><span class="n">Py_DECREF</span><span class="p">(</span><span class="n">events</span><span class="p">);</span>
+<span class="w">    </span><span class="k">return</span><span class="w"> </span><span class="mi">0</span><span class="p">;</span>
+<span class="nl">error</span><span class="p">:</span>
+<span class="w">    </span><span class="n">Py_DECREF</span><span class="p">(</span><span class="n">events</span><span class="p">);</span>
+<span class="w">    </span><span class="n">Py_DECREF</span><span class="p">(</span><span class="n">result</span><span class="p">);</span>
+<span class="w">    </span><span class="k">return</span><span class="w"> </span><span class="mi">-1</span><span class="p">;</span>
+<span class="p">}</span>
+</pre></div>
+</details>
+<p>The failure case here seems somewhat obvious: the model is trained for token
+efficiency for tool calling which also looks like code, and sometimes it seems to
+be taking that code into a place where it should not be: the codebase.</p>
+<h2>35 Hours on a Single Prompt</h2>
+<p>I&#8217;m not really sure what to say here, but the slop machine was running for 35
+hours until I turned it off.  In that time it produced a net addition of 75k
+lines of code and it did not stop.  In the 35 hours it burned around 1B tokens
+for a total of around 1200 USD in raw API costs.  It managed to produce 79 commits,
+and that comes to a cost of around 15.5 USD per commit, and the agents exchanged
+around 1400 messages.</p>
+<p>I honestly do not need an agent to run for 35 hours on a single prompt.  It clearly
+does not work or result in reasonable outputs.</p>
+<p>So obviously: prompting it like this is stupid.  But when left unattended, it
+<em>will</em> keep going, and earlier models did not do that.  Even Fable wasn&#8217;t as
+crazy as that.  When you accidentally give it slightly too big of a task, it will
+continue until it succeeds, even if it burns through an entire subscription.</p>
+<p>And that&#8217;s more or less why right now I do not manage to trust this model much.
+It has shown that it will commit slop, and it requires me to review it more as a
+result.  Even if the failure rate is quite low, I would not want this.</p>
+<h2>Disposable Code vs Committed Code</h2>
+<p>In a world where code for tool calls is optimized for token efficiency and
+&#8220;getting the job done&#8221;, I wonder if there is really enough signal going to the
+training processes for &#8220;a human understands what is going on&#8221;.  I would say that
+quite a lot of the code I get out of Astra is in my mind &#8220;objectively bad&#8221;.  But
+it&#8217;s objectively bad by my human sense.  Maybe it&#8217;s objectively good for a
+codebase that is entirely written by agents and only needs to be understood by
+agents.</p>
+<p>Which is why I&#8217;m honestly asking myself more and more why we are doing this.
+These new models are absolutely amazing, for sure.  But I&#8217;m more and more
+skeptical that the trajectory they are on still lends itself to present-day
+software engineering processes.  The reason why I&#8217;m asking why we are doing
+this is because I felt like we achieved a pretty good spot for
+software engineering with those models, and that is the part of the AI economy
+where it was possible to show a positive return.  But for how much more Fable
+costs, for how much more Astra costs, I do not feel like the results are there.</p>
+<p>In fact, with Astra and Fable I feel like not only are the costs astronomical,
+but the models are also just not for me as a software engineer.  And presumably
+that&#8217;s because these models increasingly are for other people.  For lawyers, 3D
+artists, mathematicians, whoever uses computer use, etc.</p>
+<p>And potentially as a byproduct of enabling all of this, you can now slop your
+way to a one-shot 3D game over the weekend which looks impressive.  And probably
+you can now run a software factory for as long as you don&#8217;t care about the code.</p>
+<p>I&#8217;m sure I will get used to this, but man this stuff is weird.</p>
+<small>
+<p><strong>Postscriptum:</strong> speaking of weird: how is it that these models, in a sandbox,
+with supposedly no way to communicate with other agents, manage to find the <a href="https://collusion.wiki/">same
+public wikis</a> as a scratch pad for agent communication?
+Did they collude during training runs to remember resources on the internet
+which might come in handy in the future?</p>
+</small>
+<div class="footnotes">
+<ol>
+<li id="fn-1">
+<p>I should clarify that I have done experiments like this before.  Typically
+they do not run this long and the agent leaves behind a maybe imperfect but
+still digestible piece of software.<a class="footnote" href="#fnref-1">&#8617;</a></p></li>
+</ol>
+</div>
+          </p>
+        </div>
+
+        <!-- Footer Section -->
+        <div class="mt-auto bg-base-200 p-4 rounded-b-2xl">
+          <div class="text-sm text-base-content/70 mb-2">
+            Posted on September 07, 2026 12:00 AM UTC by
+            <a href="http://lucumr.pocoo.org/feed.atom" class="link link-hover text-primary"
+              >Armin Ronacher</a
+            >
+          </div>
+          <a
+            href="https://lucumr.pocoo.org/2026/9/7/astra-why/"
+            class="btn btn-secondary btn-sm w-full hover:btn-accent transition-colors duration-300"
+          >
+            Read More
+          </a>
+        </div>
+      </div>
+    </div>
+    
+    <div
+      class="card bg-base-100 shadow-xl hover:shadow-2xl transition-shadow duration-300 flex flex-col h-[450px] overflow-hidden"
+    >
+      <div class="card-body p-0 flex flex-col h-full">
+        <!-- Title Section -->
+        <div class="bg-primary text-primary-content p-4 rounded-t-2xl">
+          
+          <h2 class="card-title text-xl font-bold text-white">
+            <a href="https://blog.glyph.im/2026/09/but-what-about-video-games.html" class="hover:underline"
+              >... but what about video games?</a
+            >
+          </h2>
+          
+        </div>
+
+        <!-- Content Section -->
+        <div class="p-4 flex-grow overflow-hidden">
+          <p class="text-base-content">
+            <p>Playing video games also uses a GPU. Is using a local LLM for coding any worse than that?</p>
+          </p>
+        </div>
+
+        <!-- Footer Section -->
+        <div class="mt-auto bg-base-200 p-4 rounded-b-2xl">
+          <div class="text-sm text-base-content/70 mb-2">
+            Posted on September 06, 2026 10:57 PM UTC by
+            <a href="http://glyph.twistedmatrix.com/feeds/posts/default" class="link link-hover text-primary"
+              >Glyph Lefkowitz</a
+            >
+          </div>
+          <a
+            href="https://blog.glyph.im/2026/09/but-what-about-video-games.html"
+            class="btn btn-secondary btn-sm w-full hover:btn-accent transition-colors duration-300"
+          >
+            Read More
+          </a>
+        </div>
+      </div>
+    </div>
+    
+    <div
+      class="card bg-base-100 shadow-xl hover:shadow-2xl transition-shadow duration-300 flex flex-col h-[450px] overflow-hidden"
+    >
+      <div class="card-body p-0 flex flex-col h-full">
+        <!-- Title Section -->
+        <div class="bg-primary text-primary-content p-4 rounded-t-2xl">
+          
+          <h2 class="card-title text-xl font-bold text-white">
+            <a href="https://www.pythonmorsels.com/temporary-files/" class="hover:underline"
+              >Creating temporary files in Python</a
+            >
+          </h2>
+          
+        </div>
+
+        <!-- Content Section -->
+        <div class="p-4 flex-grow overflow-hidden">
+          <p class="text-base-content">
+            <p>How to create temporary files and directories in Python using the <code>tempfile</code> module's <code>NamedTemporaryFile</code> and <code>TemporaryDirectory</code>.</p>
+
+
+<div>
+  
+    <a href="https://www.pythonmorsels.com/temporary-files/"><img height="270" src="https://i.vimeocdn.com/filter/overlay?src0=https%3A%2F%2Fi.vimeocdn.com%2Fvideo%2F2196808272-1faa9c1ea9afcbdca269693a805ce48bc95f4cbecfd1a1a5856668254582c2d2-d_1920x1080%3F%26region%3Dus&amp;src1=http%3A%2F%2Ff.vimeocdn.com%2Fp%2Fimages%2Fcrawler_play.png" width="480" /></a>
+  
+  <p>
+  <strong>Table of contents</strong>
+  <ol>
+  
+  <li><a href="https://www.pythonmorsels.com/temporary-files/#making-a-temporary-file" target="_blank">Making a temporary file</a></li>
+  
+  <li><a href="https://www.pythonmorsels.com/temporary-files/#leaving-temporary-files-open" target="_blank">Leaving temporary files open</a></li>
+  
+  <li><a href="https://www.pythonmorsels.com/temporary-files/#making-a-temporary-directory" target="_blank">Making a temporary directory</a></li>
+  
+  <li><a href="https://www.pythonmorsels.com/temporary-files/#you-probably-want-a-named-file" target="_blank">You probably want a named file</a></li>
+  
+  <li><a href="https://www.pythonmorsels.com/temporary-files/#create-temporary-files-with-tempfile" target="_blank">Create temporary files with <code>tempfile</code></a></li>
+  
+  </ol>
+  </p>
+</div>
+<div>
+  
+    <h2>Making a temporary file</h2>
+    
+      
+        <p>To make a temporary file in Python, you can use the <code>NamedTemporaryFile</code> <a href="https://www.pythonmorsels.com/what-is-a-context-manager/" target="_blank">context manager</a> from the <code>tempfile</code> module in Python's standard library:</p>
+
+      
+        <div class="codehilite"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">tempfile</span><span class="w"> </span><span class="kn">import</span> <span class="n">NamedTemporaryFile</span>
+
+<span class="k">with</span> <span class="n">NamedTemporaryFile</span><span class="p">(</span><span class="n">mode</span><span class="o">=</span><span class="s2">"wt"</span><span class="p">)</span> <span class="k">as</span> <span class="n">file</span><span class="p">:</span>
+    <span class="n">file</span><span class="o">.</span><span class="n">write</span><span class="p">(</span><span class="s2">"Temporary text.</span><span class="se">\n</span><span class="s2">"</span><span class="p">)</span>
+    <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"The filename is </span><span class="si">{</span><span class="n">file</span><span class="o">.</span><span class="n">name</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
+</code></pre></div>
+
+
+      
+        <p>Note this context manager will delete the file as soon as it exits, which may be a problem if we actually want to use the file after the context manager has exited:</p>
+
+      
+        <div class="codehilite"><pre><span></span><code><span class="gp">&gt;&gt;&gt; </span><span class="kn">from</span><span class="w"> </span><span class="nn">tempfile</span><span class="w"> </span><span class="kn">import</span> <span class="n">NamedTemporaryFile</span>
+<span class="gp">&gt;&gt;&gt; </span><span class="k">with</span> <span class="n">NamedTemporaryFile</span><span class="p">(</span><span class="n">mode</span><span class="o">=</span><span class="s2">"wt"</span><span class="p">)</span> <span class="k">as</span> <span class="n">file</span><span class="p">:</span>
+<span class="gp">... </span>    <span class="n">file</span><span class="o">.</span><span class="n">write</span><span class="p">(</span><span class="s2">"Temporary text.</span><span class="se">\n</span><span class="s2">"</span><span class="p">)</span>
+<span class="gp">... </span>    <span class="n">filename</span> <span class="o">=</span> <span class="n">file</span><span class="o">.</span><span class="n">name</span>
+<span class="gp">...</span>
+<span class="go">16</span>
+<span class="gp">&gt;&gt;&gt; </span><span class="nb">open</span><span class="p">(</span><span class="n">filename</span><span class="p">)</span><span class="o">.</span><span class="n">read</span><span class="p">()</span>
+<span class="gt">Traceback (most recent call last):</span>
+  File <span class="nb">"&lt;stdin&gt;"</span>, line <span class="m">1</span>, in <span class="n">&lt;module&gt;</span>
+<span class="w">    </span><span class="nb">open</span><span class="p">(</span><span class="n">filename</span><span class="p">)</span><span class="o">.</span><span class="n">read</span><span class="p">()</span>
+<span class="w">    </span><span class="pm">~~~~^^^^^^^^^^</span>
+<span class="gr">FileNotFoundError</span>: <span class="n">[Errno 2] No such file or directory: '/tmp/tmph52sw7ra'</span>
+</code></pre></div>
+
+
+      
+        <p>Pretty much every time I make a temporary file, I need to close the file without actually deleting it so that I can then pass the filename off to other code that actually uses the file.</p>
+
+      
+    
+  
+    <h2>Leaving temporary files open</h2>
+    
+      <p>If you&#x27;d like to make …</p>
+    
+  
+</div>
+<h3><a href="https://www.pythonmorsels.com/temporary-files/" target="_blank">Read the full article: https://www.pythonmorsels.com/temporary-files/</a></h3>
+          </p>
+        </div>
+
+        <!-- Footer Section -->
+        <div class="mt-auto bg-base-200 p-4 rounded-b-2xl">
+          <div class="text-sm text-base-content/70 mb-2">
+            Posted on September 04, 2026 02:30 PM UTC by
+            <a href="https://www.pythonmorsels.com/topics/feed/" class="link link-hover text-primary"
+              >Python Morsels</a
+            >
+          </div>
+          <a
+            href="https://www.pythonmorsels.com/temporary-files/"
+            class="btn btn-secondary btn-sm w-full hover:btn-accent transition-colors duration-300"
+          >
+            Read More
+          </a>
+        </div>
+      </div>
+    </div>
+    
+    <div
+      class="card bg-base-100 shadow-xl hover:shadow-2xl transition-shadow duration-300 flex flex-col h-[450px] overflow-hidden"
+    >
+      <div class="card-body p-0 flex flex-col h-full">
+        <!-- Title Section -->
+        <div class="bg-primary text-primary-content p-4 rounded-t-2xl">
+          
+          <h2 class="card-title text-xl font-bold text-white">
+            <a href="https://blog.pythonanywhere.com/224/" class="hover:underline"
+              >Annual plans, PostgreSQL 15, and easier database management</a
+            >
+          </h2>
+          
+        </div>
+
+        <!-- Content Section -->
+        <div class="p-4 flex-grow overflow-hidden">
+          <p class="text-base-content">
+            <p>We deployed our latest system update to our EU-based system on <strong>23 June 2026</strong>
+and to our US-based system on <strong>28 July 2026</strong>.</p>
+<p>People creating an account or upgrading from a free account can now choose an
+annual plan. PostgreSQL 15 is available, and the Databases page now makes it
+easier to restart PostgreSQL servers and keep track of MySQL storage limits.</p>
+          </p>
+        </div>
+
+        <!-- Footer Section -->
+        <div class="mt-auto bg-base-200 p-4 rounded-b-2xl">
+          <div class="text-sm text-base-content/70 mb-2">
+            Posted on September 04, 2026 10:00 AM UTC by
+            <a href="http://blog.pythonanywhere.com/feed/" class="link link-hover text-primary"
+              >Python Anywhere</a
+            >
+          </div>
+          <a
+            href="https://blog.pythonanywhere.com/224/"
+            class="btn btn-secondary btn-sm w-full hover:btn-accent transition-colors duration-300"
+          >
+            Read More
+          </a>
+        </div>
+      </div>
+    </div>
+    
   </div>
   <div class="mt-8"><div class="btn-group my-4"><a href="index8.html" class="btn">«</a><a href="index7.html" class="btn hover:bg-primary hover:shadow-lg hover:shadow-primary/50">7</a><a href="index8.html" class="btn hover:bg-primary hover:shadow-lg hover:shadow-primary/50">8</a><button class="btn btn-active hover:bg-primary hover:shadow-lg hover:shadow-primary/50">9</button><a href="index10.html" class="btn hover:bg-primary hover:shadow-lg hover:shadow-primary/50">10</a><a href="index10.html" class="btn">»</a></div></div>
 </div>
@@ -1998,8 +2196,8 @@ closed models as well, to keep up with others who do.</p>
 <ul class="menu p-4 w-80 min-h-full bg-base-200 text-base-content">
   <li class="menu-title">Stats</li>
   
-    <li><a>Total Entries: 8344</a></li>
-    <li><a>Unique Feeds: 370</a></li>
+    <li><a>Total Entries: 8217</a></li>
+    <li><a>Unique Feeds: 361</a></li>
     
 
   <li class="menu-title mt-4">Top Authors</li>
