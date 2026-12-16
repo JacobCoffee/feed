@@ -53,203 +53,6 @@
         <div class="bg-primary text-primary-content p-4 rounded-t-2xl">
           
           <h2 class="card-title text-xl font-bold text-white">
-            <a href="https://lucumr.pocoo.org/2026/11/25/poisoning/" class="hover:underline"
-              >Abolish Lock Poisoning</a
-            >
-          </h2>
-          
-        </div>
-
-        <!-- Content Section -->
-        <div class="p-4 flex-grow overflow-hidden">
-          <p class="text-base-content">
-            <p>Rust has a curious feature that I don&#8217;t think the language would land today,
-if it was not there for a long time: mutex poisoning.  When some Rust code
-panics while holding a <code>std::sync::Mutex</code>, the mutex is <em>poisoned</em>.  That means
-that any further call to <code>lock()</code> returns a <code>PoisonError</code>.  The motivation for
-this feature is that an object might have some internal invariants that need to
-be upheld and panicking in the wrong moment might invalidate reasonable at and leave an
-object behind in a broken state.</p>
-<p>Personally I absolutely hate this feature as it has bitten me so many times and
-I cannot once remember it helping me.  The libs team is
-<a href="https://github.com/rust-lang/rust/issues/149359">discussing</a> making the
-non-poisoning locks the default in the next edition but entirely expectedly it
-has caused quite a few people to jump to the defence of the feature.</p>
-<p>In this post I want to make my personal case why poisoned locks should either
-be entirely removed or be made the exception.</p>
-<p>Primarily this is because I have yet to come across code in the wild that
-handles a poisoned lock correctly.  On the other hand I have come across enough
-code that mishandles it and as a result behaves worse than a
-<a href="https://docs.rs/parking_lot">parking_lot</a> lock would which does not support
-poisoning.</p>
-<p><a href="https://news.ycombinator.com/item?id=46041342">Josh Triplett</a> put it quite
-strongly in a hackernews comment: &#8220;In the entire history of the standard
-library, we have never once seen a single report of anyone attempting to recover
-from poison.&#8221;</p>
-<p>When a panic happens with a lock held, there are two reasonable reactions: shut
-the process down, or carry on and ignore the flag.  With <code>panic = &quot;abort&quot;</code> you
-get the former and poisoning never comes up.  From all the evidence I have seen,
-with unwinding, the idiomatic <code>lock().unwrap()</code> picks the worst option of all.</p>
-<p>That&#8217;s because it neither stops the process nor lets it continue as it will turn
-every further lock into a panic with sometimes disastrous effects.  But that
-is not the only issue with the system today.  So here I want to share some of
-the issues and with some references to real world code of how people got bitten.</p>
-<h2>The Error Holds the Lock</h2>
-<p>One subtle aspect to the poisoning is that the <code>PoisonError</code> needs to hold the guard.
-That&#8217;s because in order to ignore the poison flag, you need to fetch the guard
-from the error object.  Holding on to the error means holding on to the lock!</p>
-<p>That can cause common code that does error wrapping / error conversions into a
-deadlock hazard.  The innocent looking <code>m.lock()?</code> in a function returning
-<code>Box&lt;dyn Error&gt;</code> or similar keeps the mutex locked for as long as the error
-lives (<a href="https://github.com/rust-lang/rust/issues/159930">#159930</a>).</p>
-<p>This can also happen with if let.  For instance in
-<a href="https://github.com/farion1231/cc-switch/commit/43077f5539235f0255642ec9aab558d29f3f1b33">cc-switch</a>
-you can see that they had a test hung because a <code>if let Ok(..) = lock() { .. } else { .. }</code> fallback locked the same mutex again while the unnamed
-<code>PoisonError</code> from the condition still owned the guard.
-<a href="https://github.com/David-Martel/PC-AI/pull/273/changes">PC-AI</a> had the same bug
-in a <code>match</code> arm.  Another case can be found in
-<a href="https://github.com/anatolykoptev/ox-embed-server/issues/152">ox-embed-server</a>.</p>
-<h2>Panic To Outage</h2>
-<p>Deviously poisoning does not fail fast and done wrong, it fails forever.  The
-original panic happens once, on one thread, often somewhere unrelated from future
-failures.  Every later <code>lock().unwrap()</code> on that lock now however panics as
-well, and because so much Rust code survives panics (thread pools, request
-handlers, tokio tasks, FFI boundaries), the process stays up and becomes
-useless:</p>
-<ul>
-<li>In RLS a failed cargo build panicked with <code>ENV_LOCK</code> held <a href="https://github.com/rust-lang/rls/pull/492">which made any
-subsequent runs impossible</a>.</li>
-<li>Mozilla&#8217;s
-<a href="https://github.com/mozilla/application-services/issues/4661">application-services</a>
-saw <code>PoisonError</code> <a href="https://github.com/mozilla/application-services/issues/4658">rise to rank
-5</a> in crash
-stats and <a href="https://github.com/mozilla/application-services/pull/4663">moved to
-parking_lot</a> after
-they concluded they did not benefit of poisoning handling.</li>
-<li>A <a href="https://github.com/neondatabase/neon/issues/2200">Neon safekeeper</a> on
-staging failed every timeline lookup after a panic with a global lock held,
-and the original panic could not even be found in the logs.</li>
-</ul>
-<p>While not live services, test suites show the same general issue.  One failing
-test poisons a shared static and every test after it fails with <code>PoisonError</code>.
-This problem showed up for
-<a href="https://github.com/rust-lang/cargo/pull/12264">cargo</a>,
-<a href="https://github.com/denoland/deno/pull/6567">deno</a>,
-<a href="https://github.com/pola-rs/polars/pull/26627">polars</a> and
-<a href="https://github.com/rust-lang/rust/issues/43155#issuecomment-315535095">rustc</a>
-itself.</p>
-<h2>Attempt At Recovery</h2>
-<p>If you recover with <code>into_inner()</code>, the flag stays set and every later access
-takes the recovery path again.  And remember that for the first nine years of
-Rust after the poisoning feature landed, you could not even clear it as
-<code>clear_poison</code> arrived only in 1.77.  Not clearing the flag means that potentially
-expensive side effects will happen from that point onwards:</p>
-<p><a href="https://github.com/jarida-io/goose-in-a-pond/commit/8c7e7fed06385d3dfd2958ba86ef0bb119d56688">goose-in-a-pond</a>
-rebuilt its decoder state on every transcription after a single panic,
-<a href="https://github.com/librefang/librefang/commit/5edca0bfcf856324a6fc3701bf441d87ec7c9cca">librefang</a>
-logged the same warning on every access, and a
-<a href="https://github.com/anatolykoptev/ox-embed-server/issues/94">pool</a> threw its
-model away on every return.</p>
-<h2>Nobody Relies on It, Not Even std</h2>
-<p>So who is handling poisonings?  I&#8217;m really not sure, definitely not the standard library.
-Every place where the standard library&#8217;s own code ignores it.  Standard I/O has done so since <a href="https://github.com/rust-lang/rust/commit/2e8e8ab5648">March
-2015</a>, two months before
-1.0, because &#8220;any poison must have been the result of user code which the lock
-isn&#8217;t protecting&#8221;.  A common issue with a lot of poisoning errors that never
-had anything to do with the mutex that was held.</p>
-<p>Same with the <a href="https://github.com/rust-lang/rust/commit/72e96604c01">panic output
-capture</a>, the <a href="https://github.com/rust-lang/rust/commit/2d2c9e44939">backtrace
-lock</a> and the <a href="https://github.com/rust-lang/rust/commit/9530ba0fe21">WASI
-environment lock</a>.  They
-all do the same and unsurprisingly there is an <a href="https://github.com/rust-lang/rust/pull/148689">open
-PR</a> to move std&#8217;s internal
-mutexes to <code>nonpoison</code>.</p>
-<p>And I would argue the ecosystem has largely come to the same conclusion.  Tokio&#8217;s own locks don&#8217;t poison.
-Internally it wraps the std one in an <a href="https://github.com/tokio-rs/tokio/blob/master/tokio/src/loom/std/mutex.rs">adapter that removes poison</a>.  When it landed Carl Lerche remarked &#8220;<a href="https://github.com/tokio-rs/tokio/pull/2814#discussion_r485760722">I rather pretend lock poisoning isn&#8217;t a
-thing</a>.&#8221;  In
-one case Eliza Weisman <a href="https://github.com/tokio-rs/tokio/pull/2828#discussion_r492350077">needed
-<code>into_inner</code></a>
-to unlink a waiter during drop, or &#8220;we&#8217;ll leave the list with a potentially
-dangling pointer&#8221;.  I want to point to this in particular because this is a case where poisoning stood in the way of memory safety which is commonly argued as a reason you want poisoning.</p>
-<p>Wasmtime, crossbeam-channel, tracing-subscriber always ignores lock poisoning.
-rust-analyzer <a href="https://github.com/rust-lang/rust-analyzer/pull/1359">switched to
-parking_lot</a> after
-cancellation poisoned its solver like RLS did before.  The parking_lot maintainer
-<a href="https://github.com/Amanieu/parking_lot/issues/324#issuecomment-1059616487">described it</a>
-as an anti-feature that hurts usability and reliability to which I strongly
-concur.</p>
-<h2>Why Only Mutex?</h2>
-<p>Another aspect here is why this is done on <code>Mutex</code> but not on <code>RefCell</code>.  Surely
-if the case for poisoning is that some code temporarily breaks an invariant, panics, and
-someone else observes the broken state, then this should apply to more cases.</p>
-<p>Take the usual example that argues in favor of poisoning and replace <code>Mutex</code>
-with <code>RefCell</code>, and you have <a href="https://play.rust-lang.org/?version=stable&amp;mode=debug&amp;edition=2024&amp;gist=549fb7c9c0626a0ebd29bfa3a2e97ad4">exactly the same
-problem</a>.
-Threads are not needed at all and this is not hypothetical either as tokio
-catches every task panic.  Paired with a <code>LocalSet</code> the panic comes back as a
-<code>JoinError</code>, the next <code>borrow()</code> succeeds and <a href="https://play.rust-lang.org/?version=stable&amp;mode=debug&amp;edition=2024&amp;gist=925975f7d49c10c0d6821cfeb00e1f60">reads a null
-pointer</a>
-exactly like the mutex example from the issue.</p>
-<p>Given how much panic catching goes on in async code, much of which is <code>!Send</code>
-for performance reasons, I&#8217;m not even convinced that panics get caught more
-often in multi-threaded code yet nobody asks for <code>RefCell</code> to poison.</p>
-<p>The standard library isn&#8217;t consistent with itself either as <code>LazyLock</code> poisons
-for good, <code>OnceLock</code> never poisons, <code>Mutex</code> poisons but lets you recover.</p>
-<p>Also remember that poisoning only tracks panics and a more common early return
-has the same issue.  The <code>?</code> operator (as well as the <code>try!</code> macro before) that
-returns early from the middle of a critical section leaves the same broken
-invariant behind an unpoisoned lock.</p>
-<p>Note also that the coupling of poisoning of mutexes <a href="https://github.com/rust-lang/rust/issues/134645#issuecomment-3590942770">is
-historical</a>
-and an explicit <code>Poison&lt;T&gt;</code> type would allow you to opt into this for any
-interior mutability wrapper.</p>
-<h2>What I want</h2>
-<p>Personally I hope the rust team stabilizes <code>std::sync::nonpoison</code>, have
-<code>std::sync::Mutex</code> <a href="https://github.com/rust-lang/libs-team/issues/169">resolve to it by
-default</a>.  If someone wants
-poisoning add that separate <code>Poison&lt;T&gt;</code> wrapper then anyone who believes they
-need and can handle it, can opt into it for any type including <code>RefCell</code> or
-tokio threads.</p>
-<p>What I think would be the worst of all outcomes is the counter-proposal is to
-keep poisoning but have <code>lock()</code> panic instead of returning a <code>Result</code>.  That
-would only fix the held guard lock semantics, and to a smaller degree the
-ergonomics, but it makes the slow outage the only option.  That is what every
-<code>lock().unwrap()</code> does today, and the issues above should be plenty of evidence
-of this being a problematic behavior in light of the existence of <code>catch_unwind</code>.</p>
-<p>The post <a href="https://sunshowers.io/posts/on-poisoning/">In defense of lock
-poisoning</a> is the best argument for
-the other side and worth reading but I believe the evidence all points the other
-way, and most of what Oxide ships aborts on panic anyway which is also a
-reasonable behavior.</p>
-          </p>
-        </div>
-
-        <!-- Footer Section -->
-        <div class="mt-auto bg-base-200 p-4 rounded-b-2xl">
-          <div class="text-sm text-base-content/70 mb-2">
-            Posted on November 25, 2026 12:00 AM UTC by
-            <a href="http://lucumr.pocoo.org/feed.atom" class="link link-hover text-primary"
-              >Armin Ronacher</a
-            >
-          </div>
-          <a
-            href="https://lucumr.pocoo.org/2026/11/25/poisoning/"
-            class="btn btn-secondary btn-sm w-full hover:btn-accent transition-colors duration-300"
-          >
-            Read More
-          </a>
-        </div>
-      </div>
-    </div>
-    
-    <div
-      class="card bg-base-100 shadow-xl hover:shadow-2xl transition-shadow duration-300 flex flex-col h-[450px] overflow-hidden"
-    >
-      <div class="card-body p-0 flex flex-col h-full">
-        <!-- Title Section -->
-        <div class="bg-primary text-primary-content p-4 rounded-t-2xl">
-          
-          <h2 class="card-title text-xl font-bold text-white">
             <a href="https://www.europython-society.org/list-of-eps-board-candidates-for-2026-2027/" class="hover:underline"
               >List of EPS Board Candidates for 2026/2027</a
             >
@@ -274,48 +77,6 @@ reasonable behavior.</p>
           </div>
           <a
             href="https://www.europython-society.org/list-of-eps-board-candidates-for-2026-2027/"
-            class="btn btn-secondary btn-sm w-full hover:btn-accent transition-colors duration-300"
-          >
-            Read More
-          </a>
-        </div>
-      </div>
-    </div>
-    
-    <div
-      class="card bg-base-100 shadow-xl hover:shadow-2xl transition-shadow duration-300 flex flex-col h-[450px] overflow-hidden"
-    >
-      <div class="card-body p-0 flex flex-col h-full">
-        <!-- Title Section -->
-        <div class="bg-primary text-primary-content p-4 rounded-t-2xl">
-          
-          <h2 class="card-title text-xl font-bold text-white">
-            <a href="https://pycoders.com/issues/762" class="hover:underline"
-              >Issue #762: Refactoring With AI, Binary Search, Race Conditions, and More (2026-11-24)</a
-            >
-          </h2>
-          
-        </div>
-
-        <!-- Content Section -->
-        <div class="p-4 flex-grow overflow-hidden">
-          <p class="text-base-content">
-            <p> <span>#762 – NOVEMBER 24, 2026</span><br /> <span><a href="https://pycoders.com/issues/762/feed">View in Browser »</a></span> </p> <p><a href="https://pycoders.com"><img alt="The PyCoder&rsquo;s Weekly Logo" src="https://cdn.pycoders.com/37bdf31dc645f968ffb90196e5d38ff5" /></a></p> <hr /> <div> <h3 style="margin-bottom: 0;"><a href="https://pycoders.com/link/17438/feed" target="_blank">How to Refactor Python Code With an AI Agent</a></h3> <p style="margin-bottom: 0;"> Learn how to refactor Python code with AI safely: find code smells, check that tests pin the behavior, and let an agent apply one refactoring at a time.<br /> <span><a href="https://pycoders.com/link/17438/feed" target="_blank">REAL PYTHON</a></span> </p> </div> <div> <h3 style="margin-bottom: 0;"><a href="https://pycoders.com/link/17428/feed" target="_blank">How to Do a Binary Search in Python</a></h3> <p style="margin-bottom: 0;"> Use the bisect module to do a binary search in Python, then implement this classic algorithm yourself, both iteratively and recursively.<br /> <span><a href="https://pycoders.com/link/17428/feed" target="_blank">REAL PYTHON</a></span> </p> </div> <div> <h3 style="margin-bottom: 0;"><a href="https://pycoders.com/link/17447/feed" target="_blank">Build and Deploy Python Inside Snowflake</a></h3> <p style="margin-bottom: 0;"> Take Python workflows from development to deployment without leaving Snowflake. With the Posit Team Native App, develop, deploy, and govern with integrated AI assistance inside Snowflake’s security boundary. No data movement. No separate infrastructure. <a href="https://pycoders.com/link/17447/feed" target="_blank">Start your free 30-day trial.</a><br /> <span><a href="https://pycoders.com/link/17447/feed" target="_blank">POSIT</a></span> <span style="color: #AAAAAA; padding: 1px 4px; border: 1px solid #dddddd; margin-left: 4px; font-size: 0.8em; border-radius: 2px; background-color: #ffffe0;">sponsor</span> </p> </div> <div> <h3 style="margin-bottom: 0;"><a href="https://pycoders.com/link/17431/feed" target="_blank">Django Race Conditions: Unique Constraints</a></h3> <p style="margin-bottom: 0;"> The first in a series on Django race conditions: how to handle unique constraints in your forms so users don’t get a 500 response.<br /> <span><a href="https://pycoders.com/link/17431/feed" target="_blank">TIM SCHILLING</a></span> </p> </div> <div> <h3 style="margin-bottom: 0;"><a href="https://pycoders.com/link/17427/feed" target="_blank">Join in the PSF Year-End Fundraiser &amp; Membership Drive!</a></h3> <p style="margin-bottom: 0;"> <span><a href="https://pycoders.com/link/17427/feed" target="_blank">PYTHON SOFTWARE FOUNDATION</a></span> </p> </div> <div> <h3 style="margin-bottom: 0;"><a href="https://pycoders.com/link/17445/feed" target="_blank">PyCon US 2027: Call for Proposals Now Open!</a></h3> <p style="margin-bottom: 0;"> <span><a href="https://pycoders.com/link/17445/feed" target="_blank">PYCON.BLOGSPOT.COM</a></span> </p> </div> <div> <h3 style="margin-bottom: 0;"><a href="https://pycoders.com/link/17430/feed" target="_blank">Black Friday Giveaway: Win 3 Years of Real Python</a></h3> <p style="margin-bottom: 0;"> Enter for a chance to win three years of Real Python plus all four Real Python books, or one of the runner-up prizes: 50% off an annual membership or 30% off the Python book bundle. It&rsquo;s free to enter with a Real Python account, and entries close Friday, November 27 at 11:59 pm PT.<br /> <span><a href="https://pycoders.com/link/17430/feed" target="_blank">REAL PYTHON</a></span> </p> </div> <h2>Articles &amp; Tutorials</h2> <div> <h3 style="margin-bottom: 0;"><a href="https://pycoders.com/link/17434/feed" target="_blank">How to Find and Fix N+1 Queries in Django</a></h3> <p style="margin-bottom: 0;"> N+1 queries are one of those Django performance problems that can hide in plain sight. A page might look fine with five rows in development and then suddenly make hundreds of database queries in production. This tutorial shows you how to find and fix these kinds of queries.<br /> <span><a href="https://pycoders.com/link/17434/feed" target="_blank">CODE WITH STEIN</a></span> </p> </div> <div> <h3 style="margin-bottom: 0;"><a href="https://pycoders.com/link/17420/feed" target="_blank">The Rise and Fall of Python&rsquo;s Benevolent Dictator</a></h3> <p style="margin-bottom: 0;"> This article describes the journey of Guido van Rossum who wrote Python over a 1989 Christmas break. By 2018 it ran AI and the web, and a fight over the walrus operator (PEP 572) drove him to resign.<br /> <span><a href="https://pycoders.com/link/17420/feed" target="_blank">BRUCE LI</a></span> </p> </div> <div> <h3 style="margin-bottom: 0;"><a href="https://pycoders.com/link/17421/feed" target="_blank">Python&rsquo;s Experimental JIT to Be Removed</a></h3> <p style="margin-bottom: 0;"> You may have already seen the news that the JIT is being removed from the main branch of CPython. This article covers the details and the history behind the decision.<br /> <span><a href="https://pycoders.com/link/17421/feed" target="_blank">JOE BROCKMEIER</a></span> </p> </div> <div> <h3 style="margin-bottom: 0;"><a href="https://pycoders.com/link/17429/feed" target="_blank">How the Python Ecosystem Responded to the eMudhra Intermediate Compromise</a></h3> <p style="margin-bottom: 0;"> In October there was a compromise to a Certificate Authority. This post talks about how the PSF and other parts of the Python community addressed the issue.<br /> <span><a href="https://pycoders.com/link/17429/feed" target="_blank">PYTHON SOFTWARE FOUNDATION</a></span> </p> </div> <div> <h3 style="margin-bottom: 0;"><a href="https://pycoders.com/link/17435/feed" target="_blank">Nuitka: Compile Python Into a Standalone Executable</a></h3> <p style="margin-bottom: 0;"> Learn to compile Python into a standalone executable with Nuitka. Compare standalone and onefile builds, test speed, and see when PyInstaller fits better.<br /> <span><a href="https://pycoders.com/link/17435/feed" target="_blank">REAL PYTHON</a></span> </p> </div> <div> <h3 style="margin-bottom: 0;"><a href="https://pycoders.com/link/17441/feed" target="_blank">Quiz: Nuitka: Compile Python Into a Standalone Executable</a></h3> <p style="margin-bottom: 0;"> <span><a href="https://pycoders.com/link/17441/feed" target="_blank">REAL PYTHON</a></span> </p> </div> <div> <h3 style="margin-bottom: 0;"><a href="https://pycoders.com/link/17424/feed" target="_blank">Scientific Python: Using SciPy for Optimization</a></h3> <p style="margin-bottom: 0;"> Learn how the SciPy ecosystem differs from the SciPy library, then install SciPy and use its clustering and optimization modules in Python.<br /> <span><a href="https://pycoders.com/link/17424/feed" target="_blank">REAL PYTHON</a></span> </p> </div> <div> <h3 style="margin-bottom: 0;"><a href="https://pycoders.com/link/17425/feed" target="_blank">Faster CI With Orchestrated pytest Workers</a></h3> <p style="margin-bottom: 0;"> How a shared test queue and interruptible workers let the people at Close add cheaper parallelism to Python Continuous Integration.<br /> <span><a href="https://pycoders.com/link/17425/feed" target="_blank">ALEC ROSENBAUM</a></span> </p> </div> <div> <h3 style="margin-bottom: 0;"><a href="https://pycoders.com/link/17432/feed" target="_blank">How to Set Up a Python Project for Agentic Coding</a></h3> <p style="margin-bottom: 0;"> Learn how to set up a Python project for agentic coding, with the tests, types, and hooks that give AI coding agents fast feedback.<br /> <span><a href="https://pycoders.com/link/17432/feed" target="_blank">REAL PYTHON</a></span> </p> </div> <div> <h3 style="margin-bottom: 0;"><a href="https://pycoders.com/link/17433/feed" target="_blank">Quiz: How to Set Up a Python Project for Agentic Coding</a></h3> <p style="margin-bottom: 0;"> <span><a href="https://pycoders.com/link/17433/feed" target="_blank">REAL PYTHON</a></span> </p> </div> <div> <h3 style="margin-bottom: 0;"><a href="https://pycoders.com/link/17423/feed" target="_blank">funkycache: A Python Library to Cache Functions in SQLite</a></h3> <p style="margin-bottom: 0;"> This post describes <code>funkycache</code>, a new SQLite-backed caching library. It describes why Alex wrote it and how it works.<br /> <span><a href="https://pycoders.com/link/17423/feed" target="_blank">ALEX CHAN</a></span> </p> </div> <div> <h3 style="margin-bottom: 0;"><a href="https://pycoders.com/link/17443/feed" target="_blank">Stricter Checks for Uploaded Distributions on PyPI</a></h3> <p style="margin-bottom: 0;"> PyPI has added new checks that can reject uploaded source distributions to provide more package security.<br /> <span><a href="https://pycoders.com/link/17443/feed" target="_blank">WILLIAM WOODRUFF</a></span> </p> </div> <h2>Projects &amp; Code</h2> <div> <h3 style="margin-bottom: 0;"><a href="https://pycoders.com/link/17422/feed" target="_blank">django-rosetta: Django App That Eases the Translation</a></h3> <p style="margin-bottom: 0;"> <span><a href="https://pycoders.com/link/17422/feed" target="_blank">GITHUB.COM/MBI</a></span> </p> </div> <div> <h3 style="margin-bottom: 0;"><a href="https://pycoders.com/link/17442/feed" target="_blank">pytest-glow-report: HTML and JSON Reports for <code>pytest</code></a></h3> <p style="margin-bottom: 0;"> <span><a href="https://pycoders.com/link/17442/feed" target="_blank">GITHUB.COM/GODHIRAJ-CODE</a> • Shared by <a href="https://pycoders.com/link/17437/feed" target="_blank">Dhiraj Das</a></span> </p> </div> <div> <h3 style="margin-bottom: 0;"><a href="https://pycoders.com/link/17439/feed" target="_blank">django-ninja-expose: Ninja APIs With a Decorator</a></h3> <p style="margin-bottom: 0;"> <span><a href="https://pycoders.com/link/17439/feed" target="_blank">GITHUB.COM/SWARFTE</a></span> </p> </div> <div> <h3 style="margin-bottom: 0;"><a href="https://pycoders.com/link/17419/feed" target="_blank">fastapi-restly: REST With FastAPI and SQLAlchemy</a></h3> <p style="margin-bottom: 0;"> <span><a href="https://pycoders.com/link/17419/feed" target="_blank">GITHUB.COM/RJPRINS</a> • Shared by Rutger Prins</span> </p> </div> <div> <h3 style="margin-bottom: 0;"><a href="https://pycoders.com/link/17436/feed" target="_blank">pencil-puzzles: Generate, Solve, and Rate Logic Puzzles Fast</a></h3> <p style="margin-bottom: 0;"> <span><a href="https://pycoders.com/link/17436/feed" target="_blank">GITHUB.COM/EMIEKS</a> • Shared by Emil</span> </p> </div> <h2>Events</h2> <div> <h3 style="margin-bottom: 0;"><a href="https://pycoders.com/link/17440/feed" target="_blank">Weekly Real Python Office Hours Q&amp;A (Virtual)</a></h3> <p style="margin-bottom: 0;"> November 25, 2026<br /> <span><a href="https://pycoders.com/link/17440/feed" target="_blank">REALPYTHON.COM</a></span> </p> </div> <div> <h3 style="margin-bottom: 0;"><a href="https://pycoders.com/link/17426/feed" target="_blank">Python E-Commerce Forum</a></h3> <p style="margin-bottom: 0;"> November 26 to November 29, 2026<br /> <span><a href="https://pycoders.com/link/17426/feed" target="_blank">CODEHUT.CO.UK</a></span> </p> </div> <div> <h3 style="margin-bottom: 0;"><a href="https://pycoders.com/link/17418/feed" target="_blank">Build a Multi-Agent Travel Assistant With Google ADK</a></h3> <p style="margin-bottom: 0;"> November 26, 2026<br /> <span><a href="https://pycoders.com/link/17418/feed" target="_blank">MEETUP.COM</a></span> </p> </div> <div> <h3 style="margin-bottom: 0;"><a href="https://pycoders.com/link/17444/feed" target="_blank">PyDelhi User Group Meetup</a></h3> <p style="margin-bottom: 0;"> November 28, 2026<br /> <span><a href="https://pycoders.com/link/17444/feed" target="_blank">MEETUP.COM</a></span> </p> </div> <div> <h3 style="margin-bottom: 0;"><a href="https://pycoders.com/link/17446/feed" target="_blank">PyLadies Asia Conference 2026</a></h3> <p style="margin-bottom: 0;"> November 29 to November 30, 2026<br /> <span><a href="https://pycoders.com/link/17446/feed" target="_blank">PYLADIES.KR</a></span> </p> </div> <hr /> <p>Happy Pythoning!<br />This was PyCoder&rsquo;s Weekly Issue #762.<br /><a href="https://pycoders.com/issues/762/feed">View in Browser »</a></p> <img alt="alt" height="1" src="https://pycoders.com/issues/762/open/feed" width="1" /> 
-        <hr />
-        <p><em>[ Subscribe to 🐍 PyCoder&rsquo;s Weekly 💌 – Get the best Python news, articles, and tutorials delivered to your inbox once a week <a href="https://pycoders.com/?utm_source=pycoders&amp;utm_medium=feed&amp;utm_campaign=footer">&gt;&gt; Click here to learn more</a> ]</em></p>
-          </p>
-        </div>
-
-        <!-- Footer Section -->
-        <div class="mt-auto bg-base-200 p-4 rounded-b-2xl">
-          <div class="text-sm text-base-content/70 mb-2">
-            Posted on November 24, 2026 07:30 PM UTC by
-            <a href="https://pycoders.com/feed/planetpython" class="link link-hover text-primary"
-              >PyCoder’s Weekly</a
-            >
-          </div>
-          <a
-            href="https://pycoders.com/issues/762"
             class="btn btn-secondary btn-sm w-full hover:btn-accent transition-colors duration-300"
           >
             Read More
@@ -1270,7 +1031,87 @@ Beyond Djangonaut Space, Raffaella is an organizer of PyCon Italia, a Django Gir
         <!-- Content Section -->
         <div class="p-4 flex-grow overflow-hidden">
           <p class="text-base-content">
-            I'm using <code>QDoubleValidator</code> with a <code>QLineEdit</code> in PyQt6, but the validator allows a comma as the decimal separator instead of a point (dot). How can I force the decimal separator to be a point?
+            <blockquote>
+<p>I'm using <code>QDoubleValidator</code> with a <code>QLineEdit</code> in PyQt6, but the validator allows a comma as the decimal separator instead of a point (dot). How can I force the decimal separator to be a point?</p>
+</blockquote>
+<p>When you use <code>QDoubleValidator</code> in PyQt6, the character it treats as the decimal separator &mdash; a comma (<code>,</code>) or a point (<code>.</code>) &mdash; is determined by the <strong>locale</strong> the validator uses. A locale defines how numbers, dates, and currencies are formatted for a particular language and region. In many European countries, for example, the comma is the standard decimal separator (<code>3,14</code>), while in the United States and United Kingdom, the point is used (<code>3.14</code>).</p>
+<p>By default, <code>QDoubleValidator</code> picks up your system's locale settings. If your operating system is configured for a locale that uses commas, the validator will accept commas as the decimal separator. To override this and force a point separator, you can create a <code>QLocale</code> and apply it directly to the validator.</p>
+<h2 id="setting-a-custom-locale-on-the-validator">Setting a Custom Locale on the Validator</h2>
+<p>The <code>QLocale</code> class lets you specify a language and country combination that determines number formatting rules. To get a point as the decimal separator, use a locale like <code>English, UnitedStates</code>:</p>
+<div class="code-block">
+<span class="code-block-language code-block-python">python</span>
+<pre><code class="python">from PyQt6.QtCore import QLocale
+
+locale = QLocale(QLocale.English, QLocale.UnitedStates)
+validator.setLocale(locale)
+</code></pre>
+</div>
+<p>Once this locale is set on the validator, the point will be accepted as the decimal separator in your <a href="https://www.pythonguis.com/docs/qlineedit/">QLineEdit</a>.</p>
+<p>One thing to be aware of: even with this locale, the comma may still be accepted as input because the comma serves as the <strong>thousands grouping separator</strong> in English locales (e.g., <code>1,000.50</code>). This is expected behavior and generally won't cause problems.</p>
+<h2 id="setting-standard-notation">Setting Standard Notation</h2>
+<p>You can also control whether the validator accepts scientific notation (like <code>1.5e10</code>) by setting the notation mode. If you only want standard decimal numbers, use:</p>
+<div class="code-block">
+<span class="code-block-language code-block-python">python</span>
+<pre><code class="python">validator.setNotation(QDoubleValidator.StandardNotation)
+</code></pre>
+</div>
+<p>This prevents users from entering numbers in scientific notation format.</p>
+<h2 id="constructor-arguments">Constructor Arguments</h2>
+<p>When creating a <code>QDoubleValidator</code>, the three main arguments are:</p>
+<ul>
+<li><strong>bottom</strong> &mdash; the minimum acceptable value</li>
+<li><strong>top</strong> &mdash; the maximum acceptable value</li>
+<li><strong>decimals</strong> &mdash; the maximum number of digits after the decimal point</li>
+</ul>
+<p>For example:</p>
+<div class="code-block">
+<span class="code-block-language code-block-python">python</span>
+<pre><code class="python">validator = QDoubleValidator(0.1, 9990, 2)
+</code></pre>
+</div>
+<p>This creates a validator that accepts numbers between <code>0.1</code> and <code>9990</code>, with up to <code>2</code> decimal places.</p>
+<p>Be careful with Python syntax here &mdash; something like <code>99.9.0</code> is not a valid Python number and will raise a <code>SyntaxError</code>.</p>
+<h2 id="complete-working-example">Complete Working Example</h2>
+<p>Here's a full example that creates a <code>QLineEdit</code> with a <code>QDoubleValidator</code> configured to use a point as the decimal separator:</p>
+<div class="code-block">
+<span class="code-block-language code-block-python">python</span>
+<pre><code class="python">from PyQt6.QtWidgets import QApplication, QLineEdit
+from PyQt6.QtGui import QDoubleValidator
+from PyQt6.QtCore import QLocale
+
+app = QApplication([])
+
+lineedit = QLineEdit()
+lineedit.setPlaceholderText("Enter a number (e.g. 3.14)")
+
+# Create a validator: min 0.1, max 9990, up to 2 decimal places.
+validator = QDoubleValidator(0.1, 9990, 2)
+
+# Create a locale that uses a point for the decimal separator.
+locale = QLocale(QLocale.English, QLocale.UnitedStates)
+validator.setLocale(locale)
+
+# Only allow standard notation (no scientific notation).
+validator.setNotation(QDoubleValidator.StandardNotation)
+
+# Apply the validator to the line edit.
+lineedit.setValidator(validator)
+
+lineedit.show()
+
+app.exec()
+</code></pre>
+</div>
+<p>Run this, and you'll have a <code>QLineEdit</code> that only accepts numbers formatted with a point as the decimal separator. Try typing <code>3.14</code> &mdash; it will be accepted. The comma is still permitted as a grouping separator (e.g., <code>1,000</code>), but it won't function as a decimal point.</p>
+<p>If you're looking for more ways to validate user input, you might also be interested in <a href="https://www.pythonguis.com/tutorials/input-validation-tkinter/">input validation in Tkinter</a> for a comparison of how other Python GUI frameworks handle similar problems. For a broader overview of the widgets available in PyQt6, including <code>QLineEdit</code>, see the <a href="https://www.pythonguis.com/tutorials/pyqt-basic-widgets/">basic widgets tutorial</a>.</p>
+<h2 id="summary">Summary</h2>
+<p>The decimal separator used by <code>QDoubleValidator</code> comes from the locale. To change it:</p>
+<ol>
+<li>Create a <code>QLocale</code> with the language and country that matches your desired formatting.</li>
+<li>Call <code>setLocale()</code> on the validator to apply it.</li>
+<li>Optionally, call <code>setNotation(QDoubleValidator.StandardNotation)</code> to restrict input to standard decimal notation.</li>
+</ol>
+<p>This gives you full control over how numbers are entered in your <code>QLineEdit</code> fields, regardless of the user's system settings. To learn more about checking whether a <code>QLineEdit</code> is empty or contains valid data, see <a href="https://www.pythonguis.com/faq/check-qlineedit-empty-pyqt/">how to check if a QLineEdit is empty</a>.</p>
           </p>
         </div>
 
@@ -1628,6 +1469,86 @@ Beyond Djangonaut Space, Raffaella is an organizer of PyCon Italia, a Django Gir
       </div>
     </div>
     
+    <div
+      class="card bg-base-100 shadow-xl hover:shadow-2xl transition-shadow duration-300 flex flex-col h-[450px] overflow-hidden"
+    >
+      <div class="card-body p-0 flex flex-col h-full">
+        <!-- Title Section -->
+        <div class="bg-primary text-primary-content p-4 rounded-t-2xl">
+          
+          <h2 class="card-title text-xl font-bold text-white">
+            <a href="https://blog.jetbrains.com/pycharm/2026/11/what-s-fixed-and-improved-in-pycharm-2026-3/" class="hover:underline"
+              >What’s Fixed and Improved in PyCharm 2026.3</a
+            >
+          </h2>
+          
+        </div>
+
+        <!-- Content Section -->
+        <div class="p-4 flex-grow overflow-hidden">
+          <p class="text-base-content">
+            PyCharm 2026.3 is here! Alongside major features like JetBrains Air, workspaces, Python 3.15 lazy imports, and the redesigned interpreter widget, this release includes 303 fixes and improvements to everyday Python development. From smarter code completion to more reliable environments and debugging, here are some of the changes worth knowing about—including fixes for issues reported more [&#8230;]
+          </p>
+        </div>
+
+        <!-- Footer Section -->
+        <div class="mt-auto bg-base-200 p-4 rounded-b-2xl">
+          <div class="text-sm text-base-content/70 mb-2">
+            Posted on November 13, 2026 02:28 PM UTC by
+            <a href="http://feeds.feedburner.com/Pycharm" class="link link-hover text-primary"
+              >PyCharm</a
+            >
+          </div>
+          <a
+            href="https://blog.jetbrains.com/pycharm/2026/11/what-s-fixed-and-improved-in-pycharm-2026-3/"
+            class="btn btn-secondary btn-sm w-full hover:btn-accent transition-colors duration-300"
+          >
+            Read More
+          </a>
+        </div>
+      </div>
+    </div>
+    
+    <div
+      class="card bg-base-100 shadow-xl hover:shadow-2xl transition-shadow duration-300 flex flex-col h-[450px] overflow-hidden"
+    >
+      <div class="card-body p-0 flex flex-col h-full">
+        <!-- Title Section -->
+        <div class="bg-primary text-primary-content p-4 rounded-t-2xl">
+          
+          <h2 class="card-title text-xl font-bold text-white">
+            <a href="https://pyfound.blogspot.com/2026/11/python-is-for-everyone-join-in-psf-year.html" class="hover:underline"
+              >Python is for everyone: Join in the PSF year-end fundraiser & membership drive!</a
+            >
+          </h2>
+          
+        </div>
+
+        <!-- Content Section -->
+        <div class="p-4 flex-grow overflow-hidden">
+          <p class="text-base-content">
+            <p></p><div class="separator" style="clear: both; text-align: center;"><a href="https://blogger.googleusercontent.com/img/b/R29vZ2xl/AVvXsEhTwkJBGMg9hiANPZ2cf1-foNAeGN51kLhbW7ijJs2cM-ccjoeKo5Y0wz370qJZMYHh-arU0f-qmO-4IJCkIcao9aiDROyrNYbiTC3T0WKNqCFLgBAWdOKhe-k4L6fK5xo85uojI5rF3g72QKBRNfVQwS-PFaZTxHkeX9UbJar8Nl4St5W5cQ/s1920/PSF%20EOY%20fundraising%20campaign(1).png" style="margin-left: 1em; margin-right: 1em;"><img border="0" height="225" src="https://blogger.googleusercontent.com/img/b/R29vZ2xl/AVvXsEhTwkJBGMg9hiANPZ2cf1-foNAeGN51kLhbW7ijJs2cM-ccjoeKo5Y0wz370qJZMYHh-arU0f-qmO-4IJCkIcao9aiDROyrNYbiTC3T0WKNqCFLgBAWdOKhe-k4L6fK5xo85uojI5rF3g72QKBRNfVQwS-PFaZTxHkeX9UbJar8Nl4St5W5cQ/w400-h225/PSF%20EOY%20fundraising%20campaign(1).png" width="400" /></a></div><p>The <a href="http://python.org/psf" target="_blank">Python Software Foundation</a> (PSF) is the charitable organization behind Python, dedicated to advancing, supporting, and protecting the Python programming language and the community that sustains it. That mission is more than words to us; it’s the community we show up for every day. Our tiny but mighty team works hard to deliver the projects, services, and programs that allow Python to be the thriving, independent, community-driven language it is today. Some of what the PSF does includes producing <a href="https://us.pycon.org" target="_blank">PyCon US</a>, hosting the <a href="http://pypi.org" target="_blank">Python Package Index</a> (PyPI), supporting <a href="https://www.python.org/psf/developersinresidence/">Developers in Residence</a>, <a href="https://www.python.org/psf/about/" target="_blank">maintaining critical community infrastructure</a>, and more.<br /><br />Python is for gathering, teaching, learning, playing, researching, exploring, creating, building, working, sustaining. The list goes on and on and on! Support this year’s fundraiser with your donations and memberships to help the PSF, the Python community, and the language stay strong and sustainable.&nbsp;<b>Because Python is for everyone, thanks to you.&nbsp;</b></p><p></p><p><b>&nbsp;</b></p><h3 style="text-align: left;">There are two direct ways to join through donate.python.org:&nbsp;</h3><ul style="text-align: left;"><li><b>Donate directly to the PSF!</b> Your donation is a direct way to support and power the future of the Python programming language and community you love. Every donation makes a difference, and we work hard to make a little go a long way.</li><li><b>Become a PSF Supporting Member!</b> When you sign up as a Supporting Member of the PSF, you become a part of the PSF, are eligible to vote in PSF elections, and help us sustain our mission with your annual support. You can sign up as a Supporting Member at the usual annual rate ($99 USD), or you can take advantage of our sliding scale option (starting at $25 USD)!&nbsp;</li></ul><p></p><h3 style="text-align: center;">&gt;&gt;&gt; <a href="http://donate.python.org" target="_blank">Donate or Become a Member Today!</a> &lt;&lt;&lt;</h3><div style="text-align: left;">&nbsp;</div><div style="text-align: left;">&nbsp;&nbsp;</div><h3 style="text-align: left;">If you already donated and/or you’re already a member, you can:</h3><ul style="text-align: left;"><li><b>Share the fundraiser with your regional and project-based communities:</b> Share this blog post in your Python-related Discords, Slacks, social media accounts- wherever your Python community is! Keep an eye on <a href="https://pyfound.blogspot.com/2025/02/where-is-psf-2025-edition.html" target="_blank">our social media accounts</a> to see the latest stories and news for the campaign.</li><li><b>Share your Python story with a call to action: </b>We invite you to share your personal Python, PyCon, or PSF story. What impact has it made in your life, in your community, in your career? Share your story in a blog post or on your social media platform of choice and add a link to <a href="http://donate.python.org">donate.python.org</a>.</li><li><b>Ask your employer to sponsor:</b> If your company is using Python to build its products and services, check to see if they already sponsor the PSF on our <a href="https://www.python.org/psf/sponsors/" target="_blank">Sponsors page</a>. If not, reach out to your organization's internal decision-makers and impress on them just how important it is for us to power the future of Python together, and send them <a href="https://www.python.org/psf/prospectus2026/" target="_blank">our sponsor prospectus</a>.</li></ul><p>&nbsp;</p><h3 style="text-align: left;">Your donations and support:</h3><ul style="text-align: left;"><li>Keep Python thriving&nbsp;</li><li>Support CPython and PyPI progress&nbsp;</li><li>Increase security across the Python ecosystem&nbsp;</li><li>Bring the global Python community together&nbsp;</li><li>Make our community more diverse and robust every year</li></ul><p>&nbsp;</p><h3 style="text-align: left;">PSF highlights from 2026:</h3><ul style="text-align: left;"><li><b>Producing another wonderful PyCon US:</b> We welcomed 1,901 attendees to <a href="https://us.pycon.org/2026/" target="_blank">PyCon US 2026</a>, 1,064 of whom were newcomers, at the Long Beach Convention &amp; Entertainment Center in beautiful downtown Long Beach, CA, our first year in the city! PyCon US 2026 was packed with 7 days of content, education, and networking for the Python community, including 6 Keynote Sessions, 90 Talks (including the Charlas Spanish track and the new Future of AI with Python and Trailblazing Python Security tracks), 20 Tutorials, 25 Posters, 25+ Sprint Projects, 123 Open Spaces, 62 Booths, and 83 Sponsors!</li><li><b>Powering the inaugural Python Packaging Council election:</b> We were excited to run the election that formed the <a href="https://pyfound.blogspot.com/2026/09/announcing-2026-python-packaging.html">first Python Packaging Council (PPC)</a>—a long awaited technical decision-making body! The PPC will work to develop interoperability specifications that govern how Python packages are built, distributed, and installed. It will also coordinate efforts among packaging tool maintainers, the Python core team, and the broader community. The PSF is proud to have provided the administrative, logistical, and communications support that got the new council up and running.</li><li><b>Safeguarding PyPI against emerging threats:</b> <a href="https://blog.pypi.org/posts/2026-04-16-pypi-completes-second-audit/" target="_blank">PyPI completed its second external security audit</a>, carried out by Trail of Bits and funded by the Sovereign Tech Agency. The review turned up fourteen findings, two of them high severity, and PSF PyPI Safety and Security Engineer Mike Fiedler has already fixed all but two low-risk items that need larger changes. The auditors also wrote custom CodeQL queries, now part of PyPI’s automated checks, so the next bug of the same kind gets caught before it ships. Additionally, PyPI now rejects new files on releases older than 14 days, which stops anyone from grafting a malicious wheel onto a version people already trust. Meanwhile, community reporters sent in just under 1,000 malware and abuse reports in Q1, with over 40% landing in automated quarantine, protecting the Python ecosystem faster than ever.&nbsp;</li><li><b>Developing and adopting the PSF’s 5 Year Strategic Plan:</b> We’re proud to share that the <a href="https://pyfound.blogspot.com/2026/09/announcing-psf-strategic-plan-2026.html" target="_blank">PSF Board adopted the PSF Strategic Plan 2026</a>, covering 2026 to 2031, at its July 2026 meeting! This plan took shape in the open: we <a href="https://pyfound.blogspot.com/2026/05/strategic-planning-at-psf.html" target="_blank">shared the high-level goals in May</a>, then <a href="https://pyfound.blogspot.com/2026/06/psf-strategic-plan-2026-draft-open-for.html" target="_blank">published the full draft in June</a> and invited the community to weigh in. Our new <a href="https://www.python.org/psf/strategy/" target="_blank">PSF Strategy page</a> is its permanent home, where we’ll publish annual review findings and updates so the community can follow our progress.&nbsp;</li><li><b>Sustaining the Python Security Response Team: </b>As the number of vulnerability reports and CVE advisories grew 3-4X, the mostly-volunteer <a href="https://devguide.python.org/security/psrt/" target="_blank">Python Security Response Team (PSRT)</a> grew and adapted with it. Following the approval of PEP 811, <a href="https://pyfound.blogspot.com/2026/02/join-the-python-security-response-team.html" target="_blank">13 new members joined the PSRT</a>, its first additions since 2023, and PSF Security Developer-in-Residence Seth Larson published a new security policy and threat model that helps coordinators quickly tell security-relevant reports from regular bugs. The team published 15 vulnerability advisories in Q1 and triaged and fixed a python.org API authentication vulnerability in under 48 hours, followed by a third-party audit by Trail of Bits.&nbsp;</li><li><b>Empowering the Python community through Fiscal Sponsorship:</b> We are proud to continue supporting our 20 fiscal sponsoree organizations with their initiatives and events all year round. The PSF provides 501(c)(3) tax-exempt status to fiscal sponsorees such as PyLadies and Pallets, and provides back office support so they can focus on their missions. Consider <a href="https://linktr.ee/thepsf" target="_blank">donating to your favorite PSF Fiscal Sponsoree</a> and check out our <a href="https://www.python.org/psf/fiscal-sponsorees/" target="_blank">Fiscal Sponsorees page</a> to learn more about what each of these awesome organizations is all about!</li><li><b>Introducing the new PSF Community Partner Program:</b> The PSF announced the introduction of the <a href="https://www.python.org/psf/community-partners/" target="_blank">PSF Community Partner Program</a> in 2026. This new program is designed as an “in-kind” way for us to support Python events and initiatives with non-financial assistance through the use of the PSF logo and name, as well as promotional support via sharing qualified posts on PSF official social media accounts. The PSF has welcomed almost 40 community events and initiatives to the program so far!&nbsp;</li><li><b>Serving our community with grants</b>: We brought back the PSF Grants Program in a restructured and more sustainable format after a pause in 2025. The PSF awarded approximately $60K over 44 grants awards across the world in 2026; supporting local conferences and workshops that keep Python growing and accessible to all. We also <a href="https://pyfound.blogspot.com/2026/03/applications-to-join-psf-meetup-pro.html" target="_blank">opened up applications</a> for the <a href="https://www.meetup.com/pro/python-software-foundation-meetups/" target="_blank">PSF's Meetup Pro Network</a>. We hope to continue grant funding rounds in the future and your participation in this year’s fundraiser fuels that effort!</li><li><b>Honoring community leaders:</b> We honored 10 PSF Community Service Award (CSA) recipients this year across&nbsp;<a href="https://pyfound.blogspot.com/2026/05/announcing-psf-community-service-award.html" target="_blank">two</a> <a href="https://pyfound.blogspot.com/2026/10/announcing-psf-community-service-award.html" target="_blank">batches</a>. Abhijeet Mote, Elena Williams, Inessa Pawson, Kafui Alordo, Kalyan Prasad, Hugo van Kemenade, Kevin Horn, Maria Jose Molina Contreras, Paul Everitt, and Sarah Abderemane received CSAs in 2026 for their dedication, creativity, and generosity that help the PSF fulfill its mission to support and facilitate the growth of a diverse and international community of Python programmers.</li></ul>
+          </p>
+        </div>
+
+        <!-- Footer Section -->
+        <div class="mt-auto bg-base-200 p-4 rounded-b-2xl">
+          <div class="text-sm text-base-content/70 mb-2">
+            Posted on November 13, 2026 01:40 PM UTC by
+            <a href="http://pyfound.blogspot.com/atom.xml" class="link link-hover text-primary"
+              >Python Software Foundation</a
+            >
+          </div>
+          <a
+            href="https://pyfound.blogspot.com/2026/11/python-is-for-everyone-join-in-psf-year.html"
+            class="btn btn-secondary btn-sm w-full hover:btn-accent transition-colors duration-300"
+          >
+            Read More
+          </a>
+        </div>
+      </div>
+    </div>
+    
   </div>
   <div class="mt-8"><div class="btn-group my-4"><a href="index3.html" class="btn">«</a><a href="index2.html" class="btn hover:bg-primary hover:shadow-lg hover:shadow-primary/50">2</a><a href="index3.html" class="btn hover:bg-primary hover:shadow-lg hover:shadow-primary/50">3</a><button class="btn btn-active hover:bg-primary hover:shadow-lg hover:shadow-primary/50">4</button><a href="index5.html" class="btn hover:bg-primary hover:shadow-lg hover:shadow-primary/50">5</a><a href="index6.html" class="btn hover:bg-primary hover:shadow-lg hover:shadow-primary/50">6</a><a href="index5.html" class="btn">»</a></div></div>
 </div>
@@ -1639,8 +1560,8 @@ Beyond Djangonaut Space, Raffaella is an organizer of PyCon Italia, a Django Gir
 <ul class="menu p-4 w-80 min-h-full bg-base-200 text-base-content">
   <li class="menu-title">Stats</li>
   
-    <li><a>Total Entries: 8308</a></li>
-    <li><a>Unique Feeds: 368</a></li>
+    <li><a>Total Entries: 8328</a></li>
+    <li><a>Unique Feeds: 369</a></li>
     
 
   <li class="menu-title mt-4">Top Authors</li>
