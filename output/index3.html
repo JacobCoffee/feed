@@ -1860,7 +1860,94 @@ information.</p>
         <!-- Content Section -->
         <div class="p-4 flex-grow overflow-hidden">
           <p class="text-base-content">
-            My canvas is not clearing every time I run my painting app, and on Windows the background appears black instead of white. How do I properly clear or fill the canvas when using QPainter and QPixmap in PyQt6?
+            <blockquote>
+<p>My canvas is not clearing every time I run my painting app, and on Windows the background appears black instead of white. How do I properly clear or fill the canvas when using QPainter and QPixmap in PyQt6?</p>
+</blockquote>
+<p>If you've been following along with <a href="https://www.pythonguis.com/tutorials/pyqt6-bitmap-graphics/">QPainter tutorials</a> and find that your canvas has a black background &mdash; or that previous drawings aren't being cleared properly &mdash; you're running into one of the most common gotchas when working with <code>QPixmap</code> in PyQt6, especially on Windows.</p>
+<p>The good news is that the fix is simple: you just need to explicitly fill your <code>QPixmap</code> with a color when you create it.</p>
+<h2 id="why-does-the-canvas-appear-black">Why does the canvas appear black?</h2>
+<p>When you create a new <code>QPixmap</code>, the pixel data it contains is <em>uninitialized</em>. On some platforms (particularly Windows), this uninitialized data shows up as solid black. On other platforms, you might see random garbage pixels or a transparent background. The behavior is unpredictable because you're looking at whatever happened to be in that block of memory.</p>
+<p>The solution is to fill the pixmap with your desired background color right after creating it.</p>
+<h2 id="filling-the-canvas-with-a-background-color">Filling the canvas with a background color</h2>
+<p>Here's how to create a <code>QPixmap</code> and fill it with white:</p>
+<div class="code-block">
+<span class="code-block-language code-block-python">python</span>
+<pre><code class="python">from PyQt6 import QtGui
+
+canvas = QtGui.QPixmap(400, 300)
+canvas.fill(QtGui.QColor("#ffffff"))  # Fill entire canvas with white.
+</code></pre>
+</div>
+<p>The <code>fill()</code> method sets every pixel in the pixmap to the color you specify. By calling it immediately after creating the pixmap, you ensure a predictable background before you start drawing anything.</p>
+<p>You can use any color you like &mdash; <code>#ffffff</code> or <code>Qt.GlobalColor.white</code> for white, or any other <code>QColor</code> value.</p>
+<h2 id="a-complete-working-example">A complete working example</h2>
+<p>Here's a full example that creates a small painting application. The canvas starts with a white background, and you can click buttons to draw shapes on it. Notice how <code>canvas.fill()</code> is called right after the <code>QPixmap</code> is created.</p>
+<div class="code-block">
+<span class="code-block-language code-block-python">python</span>
+<pre><code class="python">import sys
+
+from PyQt6 import QtCore, QtGui, QtWidgets
+
+
+class MainWindow(QtWidgets.QMainWindow):
+    def __init__(self):
+        super().__init__()
+
+        self.canvas = QtGui.QPixmap(400, 300)
+        self.canvas.fill(QtGui.QColor("#ffffff"))  # Start with a white canvas.
+
+        self.label = QtWidgets.QLabel()
+        self.label.setPixmap(self.canvas)
+
+        button_draw = QtWidgets.QPushButton("Draw Rectangle")
+        button_draw.clicked.connect(self.draw_rectangle)
+
+        button_clear = QtWidgets.QPushButton("Clear Canvas")
+        button_clear.clicked.connect(self.clear_canvas)
+
+        layout = QtWidgets.QVBoxLayout()
+        layout.addWidget(self.label)
+        layout.addWidget(button_draw)
+        layout.addWidget(button_clear)
+
+        container = QtWidgets.QWidget()
+        container.setLayout(layout)
+        self.setCentralWidget(container)
+
+    def draw_rectangle(self):
+        painter = QtGui.QPainter(self.canvas)
+        pen = QtGui.QPen()
+        pen.setWidth(3)
+        pen.setColor(QtGui.QColor("#333333"))
+        painter.setPen(pen)
+        painter.drawRect(50, 50, 200, 150)
+        painter.end()
+        self.label.setPixmap(self.canvas)
+
+    def clear_canvas(self):
+        self.canvas.fill(QtGui.QColor("#ffffff"))  # Reset to white.
+        self.label.setPixmap(self.canvas)
+
+
+app = QtWidgets.QApplication(sys.argv)
+window = MainWindow()
+window.show()
+app.exec()
+</code></pre>
+</div>
+<p>Copy and run this to see it in action. Click "Draw Rectangle" to paint a shape, then click "Clear Canvas" to reset everything back to white. If you're new to building PyQt6 applications, see <a href="https://www.pythonguis.com/tutorials/pyqt6-creating-your-first-window/">creating your first window</a> for a beginner-friendly introduction.</p>
+<h2 id="how-clearing-works">How clearing works</h2>
+<p>The <code>clear_canvas</code> method does the same thing we did during initialization &mdash; it calls <code>self.canvas.fill()</code> to overwrite every pixel with white, then updates the <code>QLabel</code> by calling <code>setPixmap()</code> again. That's all there is to it. You don't need to call <code>self.update()</code> or any other manual refresh method when you're displaying your pixmap through a <code>QLabel</code>, because <code>setPixmap()</code> already triggers a repaint of the label widget.</p>
+<h2 id="when-do-you-need-selfupdate">When do you need <code>self.update()</code>?</h2>
+<p>If you're painting directly in a widget's <code>paintEvent</code> method (rather than painting onto a <code>QPixmap</code> displayed in a <code>QLabel</code>), then you <em>would</em> need to call <code>self.update()</code> to schedule a repaint after changing your drawing data. This approach is common when <a href="https://www.pythonguis.com/tutorials/pyqt6-creating-your-own-custom-widgets/">creating your own custom widgets</a>. But when you're working with a <code>QPixmap</code> and a <code>QLabel</code> as shown above, calling <code>setPixmap()</code> handles the display update for you.</p>
+<h2 id="summary">Summary</h2>
+<p>Whenever you create a <code>QPixmap</code> to use as a drawing canvas:</p>
+<ol>
+<li>Call <code>canvas.fill()</code> immediately after creation to set a known background color.</li>
+<li>To clear the canvas later, call <code>canvas.fill()</code> again with your background color.</li>
+<li>After modifying the pixmap, call <code>label.setPixmap(canvas)</code> to update the display.</li>
+</ol>
+<p>This approach works reliably across all platforms and avoids the black background issue entirely. For more advanced drawing techniques, including working with <code>QPainter</code> paths and shapes, check out the <a href="https://www.pythonguis.com/tutorials/pyqt6-bitmap-graphics/">QPainter and bitmap graphics</a> tutorial.</p>
           </p>
         </div>
 
@@ -1984,8 +2071,8 @@ information.</p>
 <ul class="menu p-4 w-80 min-h-full bg-base-200 text-base-content">
   <li class="menu-title">Stats</li>
   
-    <li><a>Total Entries: 8253</a></li>
-    <li><a>Unique Feeds: 366</a></li>
+    <li><a>Total Entries: 8286</a></li>
+    <li><a>Unique Feeds: 368</a></li>
     
 
   <li class="menu-title mt-4">Top Authors</li>
