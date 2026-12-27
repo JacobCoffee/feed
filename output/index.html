@@ -53,6 +53,256 @@
         <div class="bg-primary text-primary-content p-4 rounded-t-2xl">
           
           <h2 class="card-title text-xl font-bold text-white">
+            <a href="https://anarc.at/blog/2026-12-26-fiio-unbrick/" class="hover:underline"
+              >Unbricking a Fiio Echo Mini</a
+            >
+          </h2>
+          
+        </div>
+
+        <!-- Content Section -->
+        <div class="p-4 flex-grow overflow-hidden">
+          <p class="text-base-content">
+            <p>I somehow managed to brick my music player, a <a href="https://www.fiio.com/echomini">Fiio Echo Mini</a>.</p>
+
+<h1 id="how-it-failed">How it failed</h1>
+
+<p>I did nothing special, at least as far as I can tell. I tried to
+upgrade from 2.5.0 to 5.1.0 following the <a href="https://forum.fiio.com/note/showNoteContent.do?id=202501210934383987154">upstream instructions</a>:</p>
+
+<ol>
+<li><p>made a backup (which I am <em>really</em> happy about now, because the
+procedures later erased the whole flash)</p></li>
+<li><p>copied the wrong firmware file (for the "Fiio Echo", instead of
+the "Fiio Echo Mini") which, as far as I can tell, did nothing but
+could be the worsening factor: that firmware might have ended up
+the "B" firmware</p></li>
+<li><p>that didn't seem to do anything, was still running the old
+firmware</p></li>
+<li><p>found the right firmware, copied it over</p></li>
+<li><p>rebooted into "Updating... Do not power off"</p></li>
+<li><p>device powers itself off</p></li>
+<li><p>power on by hand, go to 5</p></li>
+</ol>
+
+
+<p>At this point, the device is "bricked" in the sense that it seems
+impossible to bring it back to a working state. It doesn't show up as
+a USB device at all, so we can't try flashing another firmware.</p>
+
+<p>I couldn't figure out how to fix this through Fiio's official
+documentation. Support didn't respond after 24h and reseller was ready
+to replace the device, but I didn't have the receipt on hand so I just
+bought another one to bring it back to speed, and figure out if I
+could recover.</p>
+
+<p>What follows is a condensed, clarified version of a set of
+instructions I found in the <a href="https://github.com/BasilSkyWalk/echopod/blob/main/docs/device-recovery.md">echopod documentation</a>, the <a href="https://github.com/brnomt/ReChord/blob/master/docs/DEBRICK-LINUX.md">ReChord
+documentation</a>, and <a href="https://www.reddit.com/r/snowsky/comments/1rql5fy/how_to_unbrick_a_echo_mini/">this video</a> (which hinted that one does not
+need to hold the reset pin *along with all the other button!).</p>
+
+<p>It took me a couple of hours to sort through all of this in the right
+order, hopefully those instructions should be more readable for you
+(and my future self).</p>
+
+<h1 id="get-a-working-rockusb-device-flashing-tool">Get a working Rockusb device flashing tool</h1>
+
+<p>First, we need to <strike>smoke some curl bash crap</strike> get some
+fine source code to be able to talk to the device over USB, which is
+still possible!</p>
+
+<ol>
+<li><p>Get the source code:</p>
+
+<pre><code>git clone https://github.com/rockchip-linux/rkdeveloptool.git
+</code></pre></li>
+<li><p>add <a href="https://anarc.at/tag/python-planet/fiio.patch">this patch</a></p>
+
+<p>Those patches have not been submitted upstream,
+unfortunately. That is a version derived from running <a href="https://github.com/BasilSkyWalk/echopod/blob/main/tools/patch_rkdeveloptool.py">this
+script from the echopod repository</a>, which itself seems derived
+from <a href="https://github.com/brnomt/ReChord/blob/master/tools/patch-rkdeveloptool-echo-mini.sh">this ReChord bash/python script</a>.</p></li>
+<li><p>compile and install the patched version:</p>
+
+<pre><code>./autogen.sh &amp;&amp; ./configure &amp;&amp; make
+sudo make install
+</code></pre></li>
+</ol>
+
+
+<p>Below, we now assume <code>rkdeveloptool</code> will end up in <code>$PATH</code> (above
+installs it in <code>/usr/local/bin</code>.</p>
+
+<h1 id="switch-into-flashing-mode">Switch into flashing mode</h1>
+
+<p>This should enter the <code>Maskrom</code> mode which allows you to write
+firmware directly over USB:</p>
+
+<ol>
+<li><p>Unplug the USB cable.</p></li>
+<li><p>Press the RST hole with the paperclip ONCE, so the player is fully
+off. Don't use the Power button.</p></li>
+<li><p>Hold every button except Power: ▶‖, ≡, ↩ and the volume
+rocker.</p>
+
+<p>Yes, that is five buttons, at once, and you have to do it all in
+one hand because the other will plug in the USB cable.</p>
+
+<p>Pro tip: unplug both sides of the USB cable, plug in the Fiio,
+then press the buttons while plugging in the cable in the
+computer, which is easier than the Fiio</p></li>
+<li><p>Still holding, plug the USB cable in.</p></li>
+<li><p>Monitor for a new device (e.g. <code>dmesg -W</code> or desktop
+notifications). Should take about 2–3 seconds. The screen stays
+completely black. That's expected.</p></li>
+<li><p>Confirm the USB device ID is something like <code>2207:262d Fuzhou
+Rockchip Electronics Company</code></p>
+
+<pre><code>lsusb | grep -i rockchip
+</code></pre></li>
+</ol>
+
+
+<h1 id="actually-flash-the-stock-firmware">Actually flash the stock firmware</h1>
+
+<p>As root:</p>
+
+<ol>
+<li><p>disable auto-suspend: <code>echo -1 &gt; /sys/module/usbcore/parameters/autosuspend</code></p></li>
+<li><p>list devices with <code>rkdeveloptool ld</code>, expect a device in <code>Maskrom</code>
+(not <code>Loader</code>) mode, good:</p>
+
+<pre><code># rkdeveloptool ld
+DevNo=1 Vid=0x2207,Pid=0x262d,LocationID=305    Maskrom
+</code></pre>
+
+<p>bad:</p>
+
+<pre><code># rkdeveloptool ld
+DevNo=1 Vid=0x2207,Pid=0x262d,LocationID=305    Loader
+</code></pre>
+
+<p>This can happen if you only hit volume down instead of the five
+buttons, or if you have not applied the patch.</p></li>
+<li><p>test the device with <code>td</code>, expecting <code>Test Device OK</code>, good:</p>
+
+<pre><code># rkdeveloptool td
+Test Device OK.
+</code></pre>
+
+<p>Bad:</p>
+
+<pre><code># rkdeveloptool td
+Test Device failed!
+</code></pre>
+
+<p>This can happen if you do not run as root, if the patch is not
+applied, or if autosuspend is active.</p></li>
+<li><p>Flash the firmware with <code>rw</code>, good:</p>
+
+<pre><code># rkdeveloptool wl 0 ~anarcat/Downloads/ECHO\ MINI\ V3.7.0/HIFIEC37.IMG 
+Write LBA from file (100%)
+</code></pre>
+
+<p><code>wl</code> writes 32 MiB in small transfers and prints about 2,000
+progress lines up to 100%. Don't unplug, and don't let the
+computer sleep, until it finishes.</p>
+
+<p>Bad:</p>
+
+<pre><code>Write LBA failed!
+</code></pre>
+
+<p>That can happen likely for the same reasons as <code>td</code>, but I've also
+seen it just fail once and succeed after a retry. Go back to
+"enter maskrom".</p></li>
+<li><p>Reset the device:</p>
+
+<pre><code># rkdeveloptoo rd
+Reset Device OK.
+</code></pre></li>
+</ol>
+
+
+<p>The player should starts FiiO's firmware. If it stays black, unplug
+USB, press RST, then press Power. Settings → About should show the
+version right version.</p>
+
+<p>Now you should feel more confident with messing around with newer versions.</p>
+
+<h1 id="the-final-upgrade">The final upgrade</h1>
+
+<p>I have ultimately tried to upgrade to 5.1.0 again, after recover.</p>
+
+<p>After seeing the dreaded:</p>
+
+<pre><code>Updating... 
+Don't power off
+</code></pre>
+
+<p>... for about 30 seconds, I left the device sit there for a couple more
+seconds, then plugged it into USB.</p>
+
+<p>The file system was cleared again (or, at least, the firmware image was
+gone, and it seems settings were lost as well).</p>
+
+<p>I could have sworn I had found a "green" style in the release notes,
+but now I can't see it. And, in theory, there are playlists now, so I
+guess that's the next step.</p>
+
+<h1 id="credits">Credits</h1>
+
+<p>Shout out to the various modding communities who made this possible:</p>
+
+<ul>
+<li><a href="https://recho.atzkey.workers.dev/">Recho</a> - seems closed source? but also claims to be "the OG
+custom firmware for the RKNanoD platform, the only one that was
+written from scratch"</li>
+<li><a href="https://github.com/brnomt/ReChord/">ReChord</a> - free, from-source custom firmware for the Echo Mini —
+not a patch, not a byte-mod of the stock binary, no longer
+maintained</li>
+<li><a href="https://github.com/BasilSkyWalk/echopod">EchoPod</a> - free, open-source, m3u playlists, covers, DAC</li>
+</ul>
+
+
+<p>Also a shout out to the Fiio people for making such a cute device
+that's relatively hackable, even if, frankly, your firmware kind of
+sucks.</p>
+
+<p>I have not dared trying the alternative firmwares just yet, but they
+seem pretty cool, and if I keep struggling with the stock, I might
+give EchoPod a try!</p>
+
+<!-- posted to the federation on 2026-12-26T23:04:33.435895 -->
+          </p>
+        </div>
+
+        <!-- Footer Section -->
+        <div class="mt-auto bg-base-200 p-4 rounded-b-2xl">
+          <div class="text-sm text-base-content/70 mb-2">
+            Posted on December 27, 2026 04:04 AM UTC by
+            <a href="https://anarc.at/tag/python-planet/index.rss" class="link link-hover text-primary"
+              >Anarcat</a
+            >
+          </div>
+          <a
+            href="https://anarc.at/blog/2026-12-26-fiio-unbrick/"
+            class="btn btn-secondary btn-sm w-full hover:btn-accent transition-colors duration-300"
+          >
+            Read More
+          </a>
+        </div>
+      </div>
+    </div>
+    
+    <div
+      class="card bg-base-100 shadow-xl hover:shadow-2xl transition-shadow duration-300 flex flex-col h-[450px] overflow-hidden"
+    >
+      <div class="card-body p-0 flex flex-col h-full">
+        <!-- Title Section -->
+        <div class="bg-primary text-primary-content p-4 rounded-t-2xl">
+          
+          <h2 class="card-title text-xl font-bold text-white">
             <a href="https://doughellmann.com/releases/sphinxcontrib-spelling-9-2-0/" class="hover:underline"
               >sphinxcontrib-spelling 9.2.0</a
             >
@@ -1041,46 +1291,6 @@
       </div>
     </div>
     
-    <div
-      class="card bg-base-100 shadow-xl hover:shadow-2xl transition-shadow duration-300 flex flex-col h-[450px] overflow-hidden"
-    >
-      <div class="card-body p-0 flex flex-col h-full">
-        <!-- Title Section -->
-        <div class="bg-primary text-primary-content p-4 rounded-t-2xl">
-          
-          <h2 class="card-title text-xl font-bold text-white">
-            <a href="https://talkpython.fm/episodes/show/574/ai-agents-python-vs.-black-hole-jets" class="hover:underline"
-              >#574: AI Agents + Python vs. Black Hole Jets</a
-            >
-          </h2>
-          
-        </div>
-
-        <!-- Content Section -->
-        <div class="p-4 flex-grow overflow-hidden">
-          <p class="text-base-content">
-            How long does it take to fit a physics model to a black hole jet? An hour, overnight? One run of the simulation takes about a second. But a proper Bayesian fit needs 100,000 of them. Narek Sahakyan is an astrophysicist and the director of ICRANet-Armenia. His team ran the heavy simulations just once. Then they trained neural networks on the results. Those networks now sit behind AstroGenesis, a Python multi-agent system for astrophysics research. You ask in plain English. It retrieves the data and runs the fit. The whole analysis finishes in under a minute.
-          </p>
-        </div>
-
-        <!-- Footer Section -->
-        <div class="mt-auto bg-base-200 p-4 rounded-b-2xl">
-          <div class="text-sm text-base-content/70 mb-2">
-            Posted on December 22, 2026 10:15 PM UTC by
-            <a href="http://www.talkpythontome.com/episodes/rss" class="link link-hover text-primary"
-              >Talk Python to Me</a
-            >
-          </div>
-          <a
-            href="https://talkpython.fm/episodes/show/574/ai-agents-python-vs.-black-hole-jets"
-            class="btn btn-secondary btn-sm w-full hover:btn-accent transition-colors duration-300"
-          >
-            Read More
-          </a>
-        </div>
-      </div>
-    </div>
-    
   </div>
   <div class="mt-8"><div class="btn-group my-4"><button class="btn btn-active hover:bg-primary hover:shadow-lg hover:shadow-primary/50">1</button><a href="index2.html" class="btn hover:bg-primary hover:shadow-lg hover:shadow-primary/50">2</a><a href="index3.html" class="btn hover:bg-primary hover:shadow-lg hover:shadow-primary/50">3</a><a href="index2.html" class="btn">»</a></div></div>
 </div>
@@ -1092,8 +1302,8 @@
 <ul class="menu p-4 w-80 min-h-full bg-base-200 text-base-content">
   <li class="menu-title">Stats</li>
   
-    <li><a>Total Entries: 8384</a></li>
-    <li><a>Unique Feeds: 371</a></li>
+    <li><a>Total Entries: 8310</a></li>
+    <li><a>Unique Feeds: 369</a></li>
     
 
   <li class="menu-title mt-4">Top Authors</li>
