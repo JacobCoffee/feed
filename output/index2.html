@@ -53,6 +53,632 @@
         <div class="bg-primary text-primary-content p-4 rounded-t-2xl">
           
           <h2 class="card-title text-xl font-bold text-white">
+            <a href="https://anarc.at/blog/2026-12-26-fiio-unbrick/" class="hover:underline"
+              >Unbricking a Fiio Echo Mini</a
+            >
+          </h2>
+          
+        </div>
+
+        <!-- Content Section -->
+        <div class="p-4 flex-grow overflow-hidden">
+          <p class="text-base-content">
+            <p>I somehow managed to brick my music player, a <a href="https://www.fiio.com/echomini">Fiio Echo Mini</a>.</p>
+
+<h1 id="how-it-failed">How it failed</h1>
+
+<p>I did nothing special, at least as far as I can tell. I tried to
+upgrade from 2.5.0 to 5.1.0 following the <a href="https://forum.fiio.com/note/showNoteContent.do?id=202501210934383987154">upstream instructions</a>:</p>
+
+<ol>
+<li><p>made a backup (which I am <em>really</em> happy about now, because the
+procedures later erased the whole flash)</p></li>
+<li><p>copied the wrong firmware file (for the "Fiio Echo", instead of
+the "Fiio Echo Mini") which, as far as I can tell, did nothing but
+could be the worsening factor: that firmware might have ended up
+the "B" firmware</p></li>
+<li><p>that didn't seem to do anything, was still running the old
+firmware</p></li>
+<li><p>found the right firmware, copied it over</p></li>
+<li><p>rebooted into "Updating... Do not power off"</p></li>
+<li><p>device powers itself off</p></li>
+<li><p>power on by hand, go to 5</p></li>
+</ol>
+
+
+<p>At this point, the device is "bricked" in the sense that it seems
+impossible to bring it back to a working state. It doesn't show up as
+a USB device at all, so we can't try flashing another firmware.</p>
+
+<p>I couldn't figure out how to fix this through Fiio's official
+documentation. Support didn't respond after 24h and reseller was ready
+to replace the device, but I didn't have the receipt on hand so I just
+bought another one to bring it back to speed, and figure out if I
+could recover.</p>
+
+<p>What follows is a condensed, clarified version of a set of
+instructions I found in the <a href="https://github.com/BasilSkyWalk/echopod/blob/main/docs/device-recovery.md">echopod documentation</a>, the <a href="https://github.com/brnomt/ReChord/blob/master/docs/DEBRICK-LINUX.md">ReChord
+documentation</a>, and <a href="https://www.reddit.com/r/snowsky/comments/1rql5fy/how_to_unbrick_a_echo_mini/">this video</a> (which hinted that one does not
+need to hold the reset pin *along with all the other button!).</p>
+
+<p>It took me a couple of hours to sort through all of this in the right
+order, hopefully those instructions should be more readable for you
+(and my future self).</p>
+
+<h1 id="get-a-working-rockusb-device-flashing-tool">Get a working Rockusb device flashing tool</h1>
+
+<p>First, we need to <strike>smoke some curl bash crap</strike> get some
+fine source code to be able to talk to the device over USB, which is
+still possible!</p>
+
+<ol>
+<li><p>Get the source code:</p>
+
+<pre><code>git clone https://github.com/rockchip-linux/rkdeveloptool.git
+</code></pre></li>
+<li><p>add <a href="https://anarc.at/tag/python-planet/fiio.patch">this patch</a></p>
+
+<p>Those patches have not been submitted upstream,
+unfortunately. That is a version derived from running <a href="https://github.com/BasilSkyWalk/echopod/blob/main/tools/patch_rkdeveloptool.py">this
+script from the echopod repository</a>, which itself seems derived
+from <a href="https://github.com/brnomt/ReChord/blob/master/tools/patch-rkdeveloptool-echo-mini.sh">this ReChord bash/python script</a>.</p></li>
+<li><p>compile and install the patched version:</p>
+
+<pre><code>./autogen.sh &amp;&amp; ./configure &amp;&amp; make
+sudo make install
+</code></pre></li>
+</ol>
+
+
+<p>Below, we now assume <code>rkdeveloptool</code> will end up in <code>$PATH</code> (above
+installs it in <code>/usr/local/bin</code>.</p>
+
+<h1 id="switch-into-flashing-mode">Switch into flashing mode</h1>
+
+<p>This should enter the <code>Maskrom</code> mode which allows you to write
+firmware directly over USB:</p>
+
+<ol>
+<li><p>Unplug the USB cable.</p></li>
+<li><p>Press the RST hole with the paperclip ONCE, so the player is fully
+off. Don't use the Power button.</p></li>
+<li><p>Hold every button except Power: ▶‖, ≡, ↩ and the volume
+rocker.</p>
+
+<p>Yes, that is five buttons, at once, and you have to do it all in
+one hand because the other will plug in the USB cable.</p>
+
+<p>Pro tip: unplug both sides of the USB cable, plug in the Fiio,
+then press the buttons while plugging in the cable in the
+computer, which is easier than the Fiio</p></li>
+<li><p>Still holding, plug the USB cable in.</p></li>
+<li><p>Monitor for a new device (e.g. <code>dmesg -W</code> or desktop
+notifications). Should take about 2–3 seconds. The screen stays
+completely black. That's expected.</p></li>
+<li><p>Confirm the USB device ID is something like <code>2207:262d Fuzhou
+Rockchip Electronics Company</code></p>
+
+<pre><code>lsusb | grep -i rockchip
+</code></pre></li>
+</ol>
+
+
+<h1 id="actually-flash-the-stock-firmware">Actually flash the stock firmware</h1>
+
+<p>As root:</p>
+
+<ol>
+<li><p>disable auto-suspend: <code>echo -1 &gt; /sys/module/usbcore/parameters/autosuspend</code></p></li>
+<li><p>list devices with <code>rkdeveloptool ld</code>, expect a device in <code>Maskrom</code>
+(not <code>Loader</code>) mode, good:</p>
+
+<pre><code># rkdeveloptool ld
+DevNo=1 Vid=0x2207,Pid=0x262d,LocationID=305    Maskrom
+</code></pre>
+
+<p>bad:</p>
+
+<pre><code># rkdeveloptool ld
+DevNo=1 Vid=0x2207,Pid=0x262d,LocationID=305    Loader
+</code></pre>
+
+<p>This can happen if you only hit volume down instead of the five
+buttons, or if you have not applied the patch.</p></li>
+<li><p>test the device with <code>td</code>, expecting <code>Test Device OK</code>, good:</p>
+
+<pre><code># rkdeveloptool td
+Test Device OK.
+</code></pre>
+
+<p>Bad:</p>
+
+<pre><code># rkdeveloptool td
+Test Device failed!
+</code></pre>
+
+<p>This can happen if you do not run as root, if the patch is not
+applied, or if autosuspend is active.</p></li>
+<li><p>Flash the firmware with <code>rw</code>, good:</p>
+
+<pre><code># rkdeveloptool wl 0 ~anarcat/Downloads/ECHO\ MINI\ V3.7.0/HIFIEC37.IMG 
+Write LBA from file (100%)
+</code></pre>
+
+<p><code>wl</code> writes 32 MiB in small transfers and prints about 2,000
+progress lines up to 100%. Don't unplug, and don't let the
+computer sleep, until it finishes.</p>
+
+<p>Bad:</p>
+
+<pre><code>Write LBA failed!
+</code></pre>
+
+<p>That can happen likely for the same reasons as <code>td</code>, but I've also
+seen it just fail once and succeed after a retry. Go back to
+"enter maskrom".</p></li>
+<li><p>Reset the device:</p>
+
+<pre><code># rkdeveloptoo rd
+Reset Device OK.
+</code></pre></li>
+</ol>
+
+
+<p>The player should starts FiiO's firmware. If it stays black, unplug
+USB, press RST, then press Power. Settings → About should show the
+version right version.</p>
+
+<p>Now you should feel more confident with messing around with newer versions.</p>
+
+<h1 id="the-final-upgrade">The final upgrade</h1>
+
+<p>I have ultimately tried to upgrade to 5.1.0 again, after recover.</p>
+
+<p>After seeing the dreaded:</p>
+
+<pre><code>Updating... 
+Don't power off
+</code></pre>
+
+<p>... for about 30 seconds, I left the device sit there for a couple more
+seconds, then plugged it into USB.</p>
+
+<p>The file system was cleared again (or, at least, the firmware image was
+gone, and it seems settings were lost as well).</p>
+
+<p>I could have sworn I had found a "green" style in the release notes,
+but now I can't see it. And, in theory, there are playlists now, so I
+guess that's the next step.</p>
+
+<h1 id="credits">Credits</h1>
+
+<p>Shout out to the various modding communities who made this possible:</p>
+
+<ul>
+<li><a href="https://recho.atzkey.workers.dev/">Recho</a> - seems closed source? but also claims to be "the OG
+custom firmware for the RKNanoD platform, the only one that was
+written from scratch"</li>
+<li><a href="https://github.com/brnomt/ReChord/">ReChord</a> - free, from-source custom firmware for the Echo Mini —
+not a patch, not a byte-mod of the stock binary, no longer
+maintained</li>
+<li><a href="https://github.com/BasilSkyWalk/echopod">EchoPod</a> - free, open-source, m3u playlists, covers, DAC</li>
+</ul>
+
+
+<p>Also a shout out to the Fiio people for making such a cute device
+that's relatively hackable, even if, frankly, your firmware kind of
+sucks.</p>
+
+<p>I have not dared trying the alternative firmwares just yet, but they
+seem pretty cool, and if I keep struggling with the stock, I might
+give EchoPod a try!</p>
+
+<!-- posted to the federation on 2026-12-26T23:04:33.435895 -->
+          </p>
+        </div>
+
+        <!-- Footer Section -->
+        <div class="mt-auto bg-base-200 p-4 rounded-b-2xl">
+          <div class="text-sm text-base-content/70 mb-2">
+            Posted on December 27, 2026 04:04 AM UTC by
+            <a href="https://anarc.at/tag/python-planet/index.rss" class="link link-hover text-primary"
+              >Anarcat</a
+            >
+          </div>
+          <a
+            href="https://anarc.at/blog/2026-12-26-fiio-unbrick/"
+            class="btn btn-secondary btn-sm w-full hover:btn-accent transition-colors duration-300"
+          >
+            Read More
+          </a>
+        </div>
+      </div>
+    </div>
+    
+    <div
+      class="card bg-base-100 shadow-xl hover:shadow-2xl transition-shadow duration-300 flex flex-col h-[450px] overflow-hidden"
+    >
+      <div class="card-body p-0 flex flex-col h-full">
+        <!-- Title Section -->
+        <div class="bg-primary text-primary-content p-4 rounded-t-2xl">
+          
+          <h2 class="card-title text-xl font-bold text-white">
+            <a href="https://lucumr.pocoo.org/2026/12/27/endings-and-beginnings/" class="hover:underline"
+              >Endings and Beginnings</a
+            >
+          </h2>
+          
+        </div>
+
+        <!-- Content Section -->
+        <div class="p-4 flex-grow overflow-hidden">
+          <p class="text-base-content">
+            <p>Looking back at this year, I was very wrong.  In January I was convinced that
+models had peaked and that we had already seen most of the change they would
+bring to software engineering.</p>
+<p>It felt this way because the way we wrote software throughout most of 2026 was
+more or less the same and the code we produced looked similar too.  But the
+shift in capabilities of the models has fundamentally changed my view of the
+world.  If I look at what models do today versus what they did a year ago, it&#8217;s
+clear that profound changes are happening to our industry.</p>
+<h2>New Bottlenecks</h2>
+<p>At the beginning of the year <a href="/2026/2/13/the-final-bottleneck/">I wrote about</a>
+how humans are now the bottleneck.  I&#8217;m ending the year realizing that&#8217;s no
+longer true, because we are increasingly <a href="/2026/6/23/the-coming-loop/">leaving the
+loop</a>.  What holds us back
+now are our inefficient systems.  I cannot tell you how many times I entered a
+room in the last two months and heard MacBooks with their fans spinning.  And
+compared to some of my peers we&#8217;re living in the past here, because more and
+more software engineers are moving off their local machines towards doing
+development in ephemeral boxes in the cloud where you can&#8217;t hear the fan.  But
+the problem is the same there: it takes us minutes to verify instead of
+milliseconds where we want to land.</p>
+<p>There is now a push to not just make <a href="/2026/12/13/a-language-for-nobody/">languages that are more efficient for
+agents</a>, but also to create programming
+environments that are just fundamentally faster to iterate on.</p>
+<p>And yes, those languages themselves are built at such speeds that it challenges
+human comprehension.  <a href="https://blood-lang.org/">Blood</a> is 1.5 million lines of
+code and was written in two months.  And yet it makes no sense to dismiss it as
+slop.  It&#8217;s shockingly impressive for something produced this quickly, and it
+won&#8217;t be the last programming language shipped this way.</p>
+<h2>Looking At Code</h2>
+<p>More and more I&#8217;m skipping the last pieces that remind me of traditional
+software engineering.  Why are we still looking at code?  The path we&#8217;re on will
+ask very different questions, and very soon.  The entire concept of a
+programming language that is to be consumed by a human programmer already looks
+archaic.  We&#8217;re testing the waters of formal verification right in our runtimes
+and languages that do away with syntax and source code entirely.</p>
+<p>We are looking for ways to do the least amount of work as we iterate with the
+highest amount of compile time verification.  On that path, we&#8217;re going to throw
+all the things overboard that we once held dear and important.  It&#8217;s not just
+that languages will release without documentation for humans, we will also ship
+them with tooling that is just made for agents.  You can already see quite a bit
+of this with the new agentic languages that people are working on.  Their
+compiler output is minimal and largely human unreadable but perfect for an agent
+to work with.</p>
+<p>What follows from this is uncomfortable.  None of this recent development was
+intentionally made to exclude anyone, but it will by necessity.  These languages
+are no longer meant for us humans.  The documentation, to the degree that it
+exists, is now frequently hill climbed to be efficient for agents rather than
+people, with exactly the results that you expect: terse and unreadable.  And
+with that, they shut out anyone not willing or able to use agents.</p>
+<h2>Bringing My Friends Along</h2>
+<p>As engineering moves in this direction, some people will not come along.  For
+most of the people I know, that is not a question of ability or even of money.
+It&#8217;s a choice, and often a principled one.</p>
+<p>Some of them that haven&#8217;t made the move yet will leave the industry rather than
+adopt these tools, and I understand why.  The argument about whether this
+technology works is settled as the evidence is overwhelming.  The conversation
+even by skeptics has moved on to whether we should be using it for moral or
+ethical reasons or what it does to their communities or their sanity.  Those
+concerns are all real, and there are many of them.</p>
+<p>The moral and societal challenges bother me too and I think we need to take them
+seriously.  Yet the world will not pause until we have them figured out.</p>
+<p>Which is another reason why this moment is the hardest part of the transition.
+We&#8217;re crossing an event horizon.  There are now projects that are entirely made
+with agents and are impenetrable to people who do not use those tools.  In some
+cases the developers that created those projects don&#8217;t even know how to
+contribute to their own code bases without the help of agents, as script
+runners, makefiles and build setups are no longer maintained or might not even
+exist.</p>
+<p>Many of the people I worked with, learned from and spent time with have made the
+opposite choice.  To many of my former colleagues I have lost the plot, and some
+of what I&#8217;m writing will look silly to them.  I&#8217;m writing it anyway, because
+this technology is about to have a painful impact on the communities I call my
+home.  It does not matter if it&#8217;s Python, Rust or JavaScript, all of them will
+be affected.</p>
+<p>Take Rust.  People, including myself, have complained about the performance of
+rustc since the very beginning.  I know for a fact that today most of that could
+be fixed in very little time with agents alone.  I know it, because people do
+it.  But the Rust project cannot and does not want to be run the way Blood is
+run.  It is built on extensive code review, consensus building through the RFC
+process and the people working on the language feel a level of responsibility
+for the code they maintain that would be hard to do with agents at speed.
+Neither the project nor its community is ready to make that switch.  It&#8217;s
+understandable, but it also puts the project into a tricky situation and it
+won&#8217;t be able to avoid dealing with what&#8217;s happening to it forever.</p>
+<h2>No Going Back</h2>
+<p>Today you can take a pre-existing project and have an agent clone it.  And you
+won&#8217;t just end up with a copy, but with a better version of it.  It can be made
+faster, it can be made to be exactly what you want and it can be made in a way
+that sidesteps some of the legacy cruft that the original software project had
+to deal with.</p>
+<p>What is going to unfold is both exciting and deeply disturbing because it will
+question our very existence not just as programmers, but also as humans.  Just
+in the last three months, while doing other work for Earendil, I built a new
+implementation of both Python and
+<a href="https://github.com/earendil-works/djs">JavaScript</a>.  I designed several
+programming languages.  I replaced the firmware of my router with a custom one.
+I made a handful of 3D games with my kids and a platform independent
+<a href="https://github.com/mitsuhiko/tvpipe">implementation of AirPlay</a> for
+Jackbox-style games, and <a href="https://tvpipe.party/games/">a whole collection of games for
+it</a>.  I got Linux running on an old iPhone and
+wrote my own operating system.  I made an agent deployed to a hacked up CarPlay
+adapter I bought from China.  I am now seriously playing with agentic
+programming languages over Rust, I am routinely using &#8220;vibecoded&#8221; replacement
+software for other things I used to pay a lot of money for including Photoshop
+and Premiere.</p>
+<p>And yet, if you ask me what I have accomplished this year that has really moved
+the needle, it&#8217;s the time I put into <a href="https://pi.dev/cli">Pi</a> and <a href="https://pi.dev/roam">Roam</a>.  Not because I&#8217;m not proud of
+the other things I created, but because there is not much of an audience for
+them.  We can now all create software that is better than anything else we have
+built before, in record time, but since everyone can do it, it hardly impresses.
+Most of what I made I did not even put on GitHub anymore.</p>
+<p>I&#8217;m in countless chats where friends and colleagues send me their latest
+vibecoded things.  Individually they are remarkable, but I rarely care about
+them.  That&#8217;s where we are.</p>
+<p>When it takes you a weekend to build an impressive 3D game, then there is very
+little impressive about it.  Knowing that someone might have produced the same
+thing in two years of work by hand also loses its weight, because it looks just
+the same as some vibecoded project.  When <a href="https://en.wikipedia.org/wiki/Tiny_Glade">Tiny
+Glade</a> came out I was blown away by
+it.  I have since seen so many clones, many of which look way better, scroll
+past my feed.  It&#8217;s impossible to judge these things by the human creative
+energy that went into them, because you cannot tell any more.</p>
+<p>Once you accept that conundrum, the questions change.  What happens to human
+collaboration, what happens to quality: those questions don&#8217;t go away, but the
+people who have gone all in are working out their own answers from their own
+experience.  And because they are no longer debating whether, they are exploring
+genuinely new terrain.  And they are having fun!</p>
+<h2>The Music Has Stopped</h2>
+<p>In a way I like thinking about the scene in Margin Call in which Jeremy Irons
+says &#8220;So, now that we know the music has stopped, what can we do about it?&#8221;
+There is a lot of power in recognizing the reality of a situation and working
+with it.  Mourning how we used to do things is natural, but it will not change
+where we are going.</p>
+<p>We&#8217;re living in times of dramatic and quick change and it has major consequences
+everywhere.  This affects us all and instead of trying to resist it, we need to
+find ways to be an agent of change and steer it in the right direction.  There
+is a version of the future where Open Source will die a sorry death, destroyed
+by this newfound abundance of generated code.  A future in which mortal wounds
+were inflicted on communities by avalanches of low quality code.</p>
+<p>But there is also a path to even better creations.  Far more ambitious projects
+than we ever attempted because we were just not able to.  If we push the right
+way we end up using better operating systems.  Open Source drivers for even the
+most obscure hardware.  More secure and more user friendly software.  It&#8217;s a
+future we can have!  But it&#8217;s one that will again require human collaboration
+and people being open to the idea of doing things together and not alone.
+Software might no longer be just for the western world with most of it
+untranslated and made accessible to others.  Software might finally also be
+enjoyable for people working in niche professions.</p>
+<p>Now this does not move us past the moral problems, and it does not move us past
+the fundamental challenges of access.  This technology is sadly heavily skewed
+towards rich westerners who can dish out 200 USD a month to get access to this
+token millionaire game.  But those of us who have the means should
+be working hard towards building out a future that truly democratizes
+that through a combination of Open Weight models, pushing down the token prices
+quickly and by ensuring that laws and regulations are put in place to protect
+the commons and not to destroy them.</p>
+<p>The fight of the Open Source and Free Software communities for freely available
+software under liberal licenses was an important one.  And we won it.  Now our
+view has to shift to a dramatically different environment where large language
+models are trained on information in the open, but the doors are being closed
+behind the companies that came first.</p>
+<p>Many of our communities see this change as a threat to their existence, and they
+are not wrong about the risks.  But much of what is happening is also aligned
+with the values we fought for in the first place.</p>
+<p>And precisely because there are moral challenges and because we might see a
+complete reconfiguration of labor I wish many of the people who are currently
+opting out of that conversation were part of it.</p>
+<h2>Machines of Power</h2>
+<p>The people training these models believe they are going to be so powerful that
+you and I cannot be trusted with them.  That they need to be guarded and
+protected and that, in the hands of the wrong people, they are weapons to be
+compared with nukes.  I do not see what they see, but if that is the way they
+think of that technology, then I don&#8217;t believe for a second that the right
+approach is to have private corporations, <a href="/2026/6/13/americans-only/">domiciled in two
+countries</a>, be the ones that make those decisions of
+right and wrong.</p>
+<p>That push has to come from society and for society to be able to decide well, it
+requires open minded people who are technical who can help be the mediators in
+that conversation that is not taking place.  So I&#8217;m asking my friends who reject
+my position to spend the holidays considering whether this technology deserves
+<a href="/2026/4/11/the-center-has-a-bias/">genuine engagement</a>.  One that takes the
+venture money, the politics and the moral quandaries seriously, without letting
+them be the end of the conversation, and that looks for a path forward.</p>
+<h2>The Next Generation</h2>
+<p>And if for no other reason than that our next generation is growing up with the
+normality of this technology.  My kids are growing up with a search engine that
+programs for them.  A chat bot that creates them learning material for school.
+Surrounded by incredibly capable machines that are given to them.  That just
+show up in their lives.  We have already badly messed this up with social media
+and just having them walk into this without the adults in the room having found
+a reasonable relationship would be very wrong.</p>
+<p>Too many times have I heard some of my colleagues either jokingly or seriously
+express that they will become farmers or just live in a cottage.  Closing a door
+to the life they once had, because they are not sure how to exist in this
+changing world.  If they don&#8217;t know how to deal with it, with all the
+experiences that they accumulated, how should our children?</p>
+<p>In a way I am an optimist.  I just know that the next generation will find their
+way, because humans always do.  But whether they find it in a world we helped
+shape is still up to us.  I would much rather our Open Source communities be
+part of shaping that future than wither into irrelevance.  And the folks with
+decades of experience in those communities, the ones that are longing for the
+old ways back, are exactly the voices that are missing the most for what comes
+next.</p>
+          </p>
+        </div>
+
+        <!-- Footer Section -->
+        <div class="mt-auto bg-base-200 p-4 rounded-b-2xl">
+          <div class="text-sm text-base-content/70 mb-2">
+            Posted on December 27, 2026 12:00 AM UTC by
+            <a href="http://lucumr.pocoo.org/feed.atom" class="link link-hover text-primary"
+              >Armin Ronacher</a
+            >
+          </div>
+          <a
+            href="https://lucumr.pocoo.org/2026/12/27/endings-and-beginnings/"
+            class="btn btn-secondary btn-sm w-full hover:btn-accent transition-colors duration-300"
+          >
+            Read More
+          </a>
+        </div>
+      </div>
+    </div>
+    
+    <div
+      class="card bg-base-100 shadow-xl hover:shadow-2xl transition-shadow duration-300 flex flex-col h-[450px] overflow-hidden"
+    >
+      <div class="card-body p-0 flex flex-col h-full">
+        <!-- Title Section -->
+        <div class="bg-primary text-primary-content p-4 rounded-t-2xl">
+          
+          <h2 class="card-title text-xl font-bold text-white">
+            <a href="https://doughellmann.com/releases/sphinxcontrib-spelling-9-2-0/" class="hover:underline"
+              >sphinxcontrib-spelling 9.2.0</a
+            >
+          </h2>
+          
+        </div>
+
+        <!-- Content Section -->
+        <div class="p-4 flex-grow overflow-hidden">
+          <p class="text-base-content">
+            <div class="flex align-center gblog-post__anchorwrap">
+<h2 id="whats-new-in-920">
+What&rsquo;s new in 9.2.0?
+</h2>
+<a class="gblog-post__anchor clip flex align-center" href="#whats-new-in-920" title="Anchor What&rsquo;s new in 9.2.0?">
+<svg class="gblog-icon gblog_link" xmlns="http://www.w3.org/2000/svg"><use xlink:href="#gblog_link" xmlns:xlink="http://www.w3.org/1999/xlink"></use></svg>
+</a>
+</div>
+<ul>
+<li>Fix duplicate release history heading</li>
+<li>Prepare 9.2.0 release</li>
+<li>fix: update release instructions</li>
+<li>Check the spelling of bold, italic and link text (contributions by menttii)</li>
+<li>Add automatic GitHub release workflow</li>
+</ul>
+          </p>
+        </div>
+
+        <!-- Footer Section -->
+        <div class="mt-auto bg-base-200 p-4 rounded-b-2xl">
+          <div class="text-sm text-base-content/70 mb-2">
+            Posted on December 26, 2026 10:27 PM UTC by
+            <a href="https://feeds.feedburner.com/doughellmann/python" class="link link-hover text-primary"
+              >Doug Hellmann</a
+            >
+          </div>
+          <a
+            href="https://doughellmann.com/releases/sphinxcontrib-spelling-9-2-0/"
+            class="btn btn-secondary btn-sm w-full hover:btn-accent transition-colors duration-300"
+          >
+            Read More
+          </a>
+        </div>
+      </div>
+    </div>
+    
+    <div
+      class="card bg-base-100 shadow-xl hover:shadow-2xl transition-shadow duration-300 flex flex-col h-[450px] overflow-hidden"
+    >
+      <div class="card-body p-0 flex flex-col h-full">
+        <!-- Title Section -->
+        <div class="bg-primary text-primary-content p-4 rounded-t-2xl">
+          
+          <h2 class="card-title text-xl font-bold text-white">
+            <a href="https://no-title.victordomingos.com/articles/2026/updated_optimize-images-v2-3-0" class="hover:underline"
+              >Just updated - Optimize Images v2.3.0</a
+            >
+          </h2>
+          
+        </div>
+
+        <!-- Content Section -->
+        <div class="p-4 flex-grow overflow-hidden">
+          <p class="text-base-content">
+            <p>Optimize Images 2.3.0 has just been released, and it lets you process several sources in one run, keep your originals untouched with a new output directory or <span class="caps">ZIP</span> bundle, name the results the way you want, and only process files changed since a given date. It also adds lossless <span class="caps">PNG</span> colour-type reduction, a lossless-strict conversion mode, and exact WebP colours for transparent pixels, all with a backwards-compatible public <span class="caps">API</span>.</p>
+          </p>
+        </div>
+
+        <!-- Footer Section -->
+        <div class="mt-auto bg-base-200 p-4 rounded-b-2xl">
+          <div class="text-sm text-base-content/70 mb-2">
+            Posted on December 26, 2026 01:00 PM UTC by
+            <a href="https://no-title.victordomingos.com/feeds/python_rss.xml" class="link link-hover text-primary"
+              >The No Title® Tech Blog</a
+            >
+          </div>
+          <a
+            href="https://no-title.victordomingos.com/articles/2026/updated_optimize-images-v2-3-0"
+            class="btn btn-secondary btn-sm w-full hover:btn-accent transition-colors duration-300"
+          >
+            Read More
+          </a>
+        </div>
+      </div>
+    </div>
+    
+    <div
+      class="card bg-base-100 shadow-xl hover:shadow-2xl transition-shadow duration-300 flex flex-col h-[450px] overflow-hidden"
+    >
+      <div class="card-body p-0 flex flex-col h-full">
+        <!-- Title Section -->
+        <div class="bg-primary text-primary-content p-4 rounded-t-2xl">
+          
+          <h2 class="card-title text-xl font-bold text-white">
+            <a href="https://realpython.com/quizzes/intermediate-python-project-ideas/" class="hover:underline"
+              >Quiz: 13 Project Ideas for Intermediate Python Developers</a
+            >
+          </h2>
+          
+        </div>
+
+        <!-- Content Section -->
+        <div class="p-4 flex-grow overflow-hidden">
+          <p class="text-base-content">
+            Test your grasp of Python project ideas for intermediate developers, from web and GUI apps to command-line tools and the libraries behind them.
+          </p>
+        </div>
+
+        <!-- Footer Section -->
+        <div class="mt-auto bg-base-200 p-4 rounded-b-2xl">
+          <div class="text-sm text-base-content/70 mb-2">
+            Posted on December 26, 2026 12:00 PM UTC by
+            <a href="https://realpython.com/atom.xml" class="link link-hover text-primary"
+              >Real Python</a
+            >
+          </div>
+          <a
+            href="https://realpython.com/quizzes/intermediate-python-project-ideas/"
+            class="btn btn-secondary btn-sm w-full hover:btn-accent transition-colors duration-300"
+          >
+            Read More
+          </a>
+        </div>
+      </div>
+    </div>
+    
+    <div
+      class="card bg-base-100 shadow-xl hover:shadow-2xl transition-shadow duration-300 flex flex-col h-[450px] overflow-hidden"
+    >
+      <div class="card-body p-0 flex flex-col h-full">
+        <!-- Title Section -->
+        <div class="bg-primary text-primary-content p-4 rounded-t-2xl">
+          
+          <h2 class="card-title text-xl font-bold text-white">
             <a href="https://realpython.com/quizzes/python-asterisk-and-slash-special-parameters/" class="hover:underline"
               >Quiz: What Are Python Asterisk and Slash Special Parameters For?</a
             >
@@ -134,46 +760,6 @@
         <div class="bg-primary text-primary-content p-4 rounded-t-2xl">
           
           <h2 class="card-title text-xl font-bold text-white">
-            <a href="https://realpython.com/quizzes/python-magic-methods/" class="hover:underline"
-              >Quiz: Python's Magic Methods: Leverage Their Power in Your Classes</a
-            >
-          </h2>
-          
-        </div>
-
-        <!-- Content Section -->
-        <div class="p-4 flex-grow overflow-hidden">
-          <p class="text-base-content">
-            In this quiz, you'll test your understanding of Python's magic methods. These special methods are fundamental to object-oriented programming in Python, allowing you to customize the behavior of your classes.
-          </p>
-        </div>
-
-        <!-- Footer Section -->
-        <div class="mt-auto bg-base-200 p-4 rounded-b-2xl">
-          <div class="text-sm text-base-content/70 mb-2">
-            Posted on December 25, 2026 12:00 PM UTC by
-            <a href="https://realpython.com/atom.xml" class="link link-hover text-primary"
-              >Real Python</a
-            >
-          </div>
-          <a
-            href="https://realpython.com/quizzes/python-magic-methods/"
-            class="btn btn-secondary btn-sm w-full hover:btn-accent transition-colors duration-300"
-          >
-            Read More
-          </a>
-        </div>
-      </div>
-    </div>
-    
-    <div
-      class="card bg-base-100 shadow-xl hover:shadow-2xl transition-shadow duration-300 flex flex-col h-[450px] overflow-hidden"
-    >
-      <div class="card-body p-0 flex flex-col h-full">
-        <!-- Title Section -->
-        <div class="bg-primary text-primary-content p-4 rounded-t-2xl">
-          
-          <h2 class="card-title text-xl font-bold text-white">
             <a href="https://realpython.com/quizzes/python-bindings-overview/" class="hover:underline"
               >Quiz: Python Bindings: Calling C or C++ From Python</a
             >
@@ -198,46 +784,6 @@
           </div>
           <a
             href="https://realpython.com/quizzes/python-bindings-overview/"
-            class="btn btn-secondary btn-sm w-full hover:btn-accent transition-colors duration-300"
-          >
-            Read More
-          </a>
-        </div>
-      </div>
-    </div>
-    
-    <div
-      class="card bg-base-100 shadow-xl hover:shadow-2xl transition-shadow duration-300 flex flex-col h-[450px] overflow-hidden"
-    >
-      <div class="card-body p-0 flex flex-col h-full">
-        <!-- Title Section -->
-        <div class="bg-primary text-primary-content p-4 rounded-t-2xl">
-          
-          <h2 class="card-title text-xl font-bold text-white">
-            <a href="https://realpython.com/quizzes/python-beginner-tips-video/" class="hover:underline"
-              >Quiz: 11 Beginner Tips for Learning Python</a
-            >
-          </h2>
-          
-        </div>
-
-        <!-- Content Section -->
-        <div class="p-4 flex-grow overflow-hidden">
-          <p class="text-base-content">
-            Test your understanding of proven learning strategies for Python beginners, from coding every day and debugging to asking good questions.
-          </p>
-        </div>
-
-        <!-- Footer Section -->
-        <div class="mt-auto bg-base-200 p-4 rounded-b-2xl">
-          <div class="text-sm text-base-content/70 mb-2">
-            Posted on December 24, 2026 12:00 PM UTC by
-            <a href="https://realpython.com/atom.xml" class="link link-hover text-primary"
-              >Real Python</a
-            >
-          </div>
-          <a
-            href="https://realpython.com/quizzes/python-beginner-tips-video/"
             class="btn btn-secondary btn-sm w-full hover:btn-accent transition-colors duration-300"
           >
             Read More
@@ -313,6 +859,46 @@ What&rsquo;s new in 0.12.0?
           </div>
           <a
             href="https://doughellmann.com/releases/sphinxcontrib-datatemplates-0-12-0/"
+            class="btn btn-secondary btn-sm w-full hover:btn-accent transition-colors duration-300"
+          >
+            Read More
+          </a>
+        </div>
+      </div>
+    </div>
+    
+    <div
+      class="card bg-base-100 shadow-xl hover:shadow-2xl transition-shadow duration-300 flex flex-col h-[450px] overflow-hidden"
+    >
+      <div class="card-body p-0 flex flex-col h-full">
+        <!-- Title Section -->
+        <div class="bg-primary text-primary-content p-4 rounded-t-2xl">
+          
+          <h2 class="card-title text-xl font-bold text-white">
+            <a href="https://www.paulox.net/2026/12/23/standing-on-the-shoulders-of-giants/" class="hover:underline"
+              >Standing on the shoulders of giants</a
+            >
+          </h2>
+          
+        </div>
+
+        <!-- Content Section -->
+        <div class="p-4 flex-grow overflow-hidden">
+          <p class="text-base-content">
+            <p>Two years on the <span class="caps">DSF</span> board, a new term ahead, and some thoughts on <span class="caps">AI</span>, free software, and the people who make the Django&nbsp;community.</p>
+          </p>
+        </div>
+
+        <!-- Footer Section -->
+        <div class="mt-auto bg-base-200 p-4 rounded-b-2xl">
+          <div class="text-sm text-base-content/70 mb-2">
+            Posted on December 22, 2026 11:00 PM UTC by
+            <a href="https://www.paulox.net/feed/python.xml" class="link link-hover text-primary"
+              >Paolo Melchiorre</a
+            >
+          </div>
+          <a
+            href="https://www.paulox.net/2026/12/23/standing-on-the-shoulders-of-giants/"
             class="btn btn-secondary btn-sm w-full hover:btn-accent transition-colors duration-300"
           >
             Read More
@@ -1692,166 +2278,6 @@ What&rsquo;s new in 8.1.0?
       </div>
     </div>
     
-    <div
-      class="card bg-base-100 shadow-xl hover:shadow-2xl transition-shadow duration-300 flex flex-col h-[450px] overflow-hidden"
-    >
-      <div class="card-body p-0 flex flex-col h-full">
-        <!-- Title Section -->
-        <div class="bg-primary text-primary-content p-4 rounded-t-2xl">
-          
-          <h2 class="card-title text-xl font-bold text-white">
-            <a href="https://blog.holoviz.org/posts/holoviz_skills_followup/" class="hover:underline"
-              >HoloViz Skills: building on what we learned</a
-            >
-          </h2>
-          
-        </div>
-
-        <!-- Content Section -->
-        <div class="p-4 flex-grow overflow-hidden">
-          <p class="text-base-content">
-            How HoloViz Skills has evolved, with broader guidance, practical checks, and better tools for evaluating AI-generated code
-          </p>
-        </div>
-
-        <!-- Footer Section -->
-        <div class="mt-auto bg-base-200 p-4 rounded-b-2xl">
-          <div class="text-sm text-base-content/70 mb-2">
-            Posted on December 18, 2026 12:00 AM UTC by
-            <a href="https://blog.holoviz.org/index.xml" class="link link-hover text-primary"
-              >HoloViz</a
-            >
-          </div>
-          <a
-            href="https://blog.holoviz.org/posts/holoviz_skills_followup/"
-            class="btn btn-secondary btn-sm w-full hover:btn-accent transition-colors duration-300"
-          >
-            Read More
-          </a>
-        </div>
-      </div>
-    </div>
-    
-    <div
-      class="card bg-base-100 shadow-xl hover:shadow-2xl transition-shadow duration-300 flex flex-col h-[450px] overflow-hidden"
-    >
-      <div class="card-body p-0 flex flex-col h-full">
-        <!-- Title Section -->
-        <div class="bg-primary text-primary-content p-4 rounded-t-2xl">
-          
-          <h2 class="card-title text-xl font-bold text-white">
-            <a href="https://talkpython.fm/episodes/show/573/polars-2.0-and-the-nanook-release" class="hover:underline"
-              >#573: Polars 2.0 and the Nanook Release</a
-            >
-          </h2>
-          
-        </div>
-
-        <!-- Content Section -->
-        <div class="p-4 flex-grow overflow-hidden">
-          <p class="text-base-content">
-            What happens when your data is bigger than your RAM? With pandas, you crash. Or you rewrite everything for a different framework. Ritchie Vink is back on the show. He created Polars, and Polars 2.0 just flipped a big default. Every lazy query now runs on the streaming engine. It processes data in small batches that fit in the CPU cache. When memory runs low, it spills to disk and keeps going. You don’t change your code at all. Ritchie says casual users will see about 5x. On larger data, it is 10 to 25 times faster than the old in- memory engine.
-          </p>
-        </div>
-
-        <!-- Footer Section -->
-        <div class="mt-auto bg-base-200 p-4 rounded-b-2xl">
-          <div class="text-sm text-base-content/70 mb-2">
-            Posted on December 17, 2026 09:15 PM UTC by
-            <a href="http://www.talkpythontome.com/episodes/rss" class="link link-hover text-primary"
-              >Talk Python to Me</a
-            >
-          </div>
-          <a
-            href="https://talkpython.fm/episodes/show/573/polars-2.0-and-the-nanook-release"
-            class="btn btn-secondary btn-sm w-full hover:btn-accent transition-colors duration-300"
-          >
-            Read More
-          </a>
-        </div>
-      </div>
-    </div>
-    
-    <div
-      class="card bg-base-100 shadow-xl hover:shadow-2xl transition-shadow duration-300 flex flex-col h-[450px] overflow-hidden"
-    >
-      <div class="card-body p-0 flex flex-col h-full">
-        <!-- Title Section -->
-        <div class="bg-primary text-primary-content p-4 rounded-t-2xl">
-          
-          <h2 class="card-title text-xl font-bold text-white">
-            <a href="https://pycon.blogspot.com/2026/12/apply-for-free-booth-space-on-startup.html" class="hover:underline"
-              >Apply for Free Booth Space on Startup Row at PyCon US 2027 in Long Beach!</a
-            >
-          </h2>
-          
-        </div>
-
-        <!-- Content Section -->
-        <div class="p-4 flex-grow overflow-hidden">
-          <p class="text-base-content">
-            Calling all startup founders and aspiring entrepreneurs: did you know that <a href="https://us.pycon.org/2027/">PyCon US</a> has been giving away free booth space to early-stage tech companies since 2011? Did you know that, since then, nearly 200 companies have gotten the opportunity to show off the cool stuff they’re building with Python? Would you have guessed that some of the most popular open source Python packages (OpenHands, Plotly, Dagster, Modin, and dozens more) were developed by or spun out from companies that presented on Startup Row at PyCon US?<br /><br /><b><a href="https://us.pycon.org/2027/attend/startup-row/">Startup Row</a> applications are now open!</b> If you’re the action-oriented type who wants to skip all this reading and get straight to the point, start by <a href="https://us.pycon.org/2027/accounts/signup/">creating a PyCon US 2027 account</a>, then complete your <a href="https://us.pycon.org/2027/applications/apply/startup-row/">Startup Row application</a>.<br /><br /><b>Applications close on January 19, 2027, so don’t delay.</b><br /><br />Startup Row is its own corner of the PyCon US expo hall offering free booth space to early-stage companies building the future with Python. The objective of this program is to give startups the best of what PyCon US has to offer:<br /><ul style="text-align: left;"><li>Booth space on Startup Row in the Expo Hall for the Opening Reception on Thursday evening, May 13, 2027, and on the main exhibit days, Friday and Saturday, May 14-15.</li><li>Two conference passes (you’re welcome to stay for the post-conference sprints too); discounted passes for additional team members are available</li><li>(Optional, if you’re hiring:) A spot at the PyCon US Job Fair on Sunday, May 16, 2027 (because there’s probably nowhere better to hire Python engineers than PyCon US)</li><li>Exclusive placement on the PyCon US website</li><li>Coverage on the PyCon US blog</li><li>Eternal glory</li></ul>If your company is building something cool with Python, there’s likely no better place to share and connect with the Python software community than at PyCon US. <a href="https://us.pycon.org/2027/attend/startup-row/">Startup Row</a> is where some companies launch v0.1 in public where others have found their first customers and contributors, and where curious PyCon US attendees have found exciting, impactful job opportunities.<br /><br />The only catch if you’re granted a spot? To discourage no-shows, PyCon US organizers require a fully refundable $400 deposit to secure your spot, and teams must cover their own transportation, lodging, and booth decorations (banners, swag, table coverings, etc). Startup Row organizers will work closely with your team to ensure logistics run smoothly.<br /><br />To help you figure out if your company is a good fit for Startup Row, we’ve put together a quick set of FAQs.<div><h3 style="text-align: left;">Does my startup qualify?</h3>The goal of Startup Row is to give seed and early-stage companies access to the Python community. Here are the qualification criteria:<br /><ul style="text-align: left;"><li>Somewhat obviously: Python is used somewhere in your tech or business stack, the more of it the better!</li><li>Your startup is less than roughly 3 years old at the time of applying. (If you had a major pivot or took a while to get a product in the market, measure from there.)</li><li>You have 25 or fewer full-time employees, including founders, when you apply.</li><li>You or your company will cover travel and lodging for PyCon US 2027 at the <a href="https://us.pycon.org/2027/about/pycon/">Long Beach Convention &amp; Entertainment Center</a> in Long Beach, California.</li><li>Your current company hasn’t previously presented on Startup Row at PyCon US. (If you applied before but weren’t accepted, or if you’re a Startup Row alumni founder working on something new, please do apply again!)</li></ul>There is a fair bit of wiggle room. If your startup is more of a fuzzy rather than an exact match for these criteria, still consider applying.</div><div><h3 style="text-align: left;">How do I apply?</h3>Assuming you’ve already <a href="https://us.pycon.org/2027/accounts/signup/">created a user account</a> on the PyCon US 2027 website, applying for Startup Row is easy.<br /><ol style="text-align: left;"><li>Make sure you’re <a href="https://us.pycon.org/2027/accounts/login/">logged in</a> on the <a href="https://us.pycon.org/2027/">PyCon US website</a>.</li><li>Go to the <a href="https://us.pycon.org/2027/applications/apply/startup-row/">Startup Row application page</a> and submit your application by January 19, 2027. (Note: It might be helpful to draft your answers in a separate text file/document; the application form does not auto-save.)</li><li>Wait to hear back! We’ll notify applicants on February 2, 2027. Selected companies must confirm attendance by February 16, 2027.</li></ol>Again, the application deadline is January 19, 2027. Applications submitted after that deadline may not be considered.</div><div><h3 style="text-align: left;">Can I learn more about Startup Row?</h3>Absolutely. Check out the <a href="https://us.pycon.org/2027/attend/startup-row/">Startup Row page</a> for more details and testimonials from prior Startup Row participants. (There’s a link to the application there, too!)</div><div><h3 style="text-align: left;">What kinds of companies get a spot on Startup Row?</h3>All sorts of companies have been featured on Startup Row over the years: software and hardware, consumer and enterprise, both open-source and entirely proprietary codebases, and representing a dizzying array of industries ranging from “usual suspects” like developer tooling and machine learning frameworks to foundation model developers and even more offbeat offerings like an e-ink portable typewriter with cloud sync or an online wedding-planning platform.<br /><br />To get a better idea of what a few of our recent batches looked like, check out announcements on the PyCon US blog from <a href="https://pycon.blogspot.com/2026/03/introducing-startup-row-pycon-us-2026.html">2026</a>, <a href="https://pycon.blogspot.com/2025/05/startup-row-at-pycon-us-2025-lineup.html">2025</a>, and <a href="https://pycon.blogspot.com/2024/05/startup-row-pycon-us-2024.html">2024</a>.<br /><br />Members of the Startup Row selection committee are encouraged to consider the following factors when doing their scoring:<br /><ul style="text-align: left;"><li>The commercial opportunity of the venture. Can it be big?</li><li>The suitability of the company’s product or service to address the problem they’re aiming to solve</li><li>Credibility and capability of the founding team.</li><li>The “X factor”: How much could this venture benefit from being on Startup Row? Will being on Startup Row significantly “move the needle” for the company or the Python community?</li></ul>Here’s what some of the companies selected for Startup Row have gone on to do:<br /><ul style="text-align: left;"><li>From 2020 through 2026, Startup Row selected 56 companies that have collectively raised about $1.6 billion.</li><li>Two alumni from back-to-back classes reached billion-dollar valuations: Chainguard (2022) and Imbue (2023).</li><li>The eight startups in the 2026 class alone have raised more than $40 million. A month after PyCon US, Tetrix announced a $15 million Series A round.</li><li>Besides US-based companies, Startup Row participants have flown in from Mexico, Canada, South Africa, Germany, and the United Kingdom, among other places.</li></ul>Although many Startup Row companies are self-funded or barely out of an accelerator program like Y Combinator, many go on to raise capital from leading venture capital firms like Sequoia Capital, NEA, General Catalyst, True Ventures, and many, many others.<br /><br />We’re excited to keep up this momentum in 2027.</div><div><h3 style="text-align: left;">Can I use AI to write answers to the application questions?</h3>Short answer: yes. <br /><br />Longer answer: If you work with an LLM to help write answers to questions on the application, it’s still up to you (the human submitting an application on behalf of your startup) to ensure the information you provide in your application is factual, and that it correctly presents the state of your product and business. <br /><br />Familiarize yourself with the <a href="https://en.wikipedia.org/wiki/Wikipedia:Signs_of_AI_writing">hallmarks of LLM-generated text</a>, and do your best to avoid them. Real people will be reading your application! “Sloppy” applications will be judged accordingly.</div><div><h3 style="text-align: left;">Who do I contact with questions about Startup Row?</h3>If you have questions about PyCon US in general, you can send an email to the PyCon US organizing team at <a href="mailto:pycon-reg@python.org">pycon-reg@python.org</a>. <br /><br />Startup Row-specific questions can be sent to pycon-startups [at] python.org.</div><div><h3 style="text-align: left;">Wait, What’s The Deadline Again?</h3>The application deadline is January 19, 2027.<br /><br />Good luck! We look forward to reviewing your application!</div>
-          </p>
-        </div>
-
-        <!-- Footer Section -->
-        <div class="mt-auto bg-base-200 p-4 rounded-b-2xl">
-          <div class="text-sm text-base-content/70 mb-2">
-            Posted on December 17, 2026 08:34 PM UTC by
-            <a href="http://feeds.feedburner.com/PyCon" class="link link-hover text-primary"
-              >PyCon</a
-            >
-          </div>
-          <a
-            href="https://pycon.blogspot.com/2026/12/apply-for-free-booth-space-on-startup.html"
-            class="btn btn-secondary btn-sm w-full hover:btn-accent transition-colors duration-300"
-          >
-            Read More
-          </a>
-        </div>
-      </div>
-    </div>
-    
-    <div
-      class="card bg-base-100 shadow-xl hover:shadow-2xl transition-shadow duration-300 flex flex-col h-[450px] overflow-hidden"
-    >
-      <div class="card-body p-0 flex flex-col h-full">
-        <!-- Title Section -->
-        <div class="bg-primary text-primary-content p-4 rounded-t-2xl">
-          
-          <h2 class="card-title text-xl font-bold text-white">
-            <a href="https://pyfound.blogspot.com/2026/12/the-2026-python-developer-survey.html" class="hover:underline"
-              >The 2026 Python Developer Survey Results are here!</a
-            >
-          </h2>
-          
-        </div>
-
-        <!-- Content Section -->
-        <div class="p-4 flex-grow overflow-hidden">
-          <p class="text-base-content">
-            <p>We are excited to share the <a href="https://www.jetbrains.com/lp/python-developers-survey-2026/" target="_blank">results of the ninth official annual Python Developers Survey</a>. This survey is done yearly as a collaborative effort between the Python Software Foundation (PSF) and <a href="https://www.jetbrains.com/" target="_blank">JetBrains</a>. Responses were collected January and April of 2026. More than 15,000+ Python developers and enthusiasts from across 180+ countries participated in the survey to reveal the current state of the language and the ecosystem around it.&nbsp;<br /></p><h3 style="text-align: center;"><a href="https://www.jetbrains.com/lp/python-developers-survey-2026/" target="_blank">Check out the survey results!</a></h3><p>The survey aims to map the Python landscape and covers the following topics:<br /></p><ul style="text-align: left;"><li>General Python usage</li><li>Purpose for using Python</li><li>Python versions</li><li>Frameworks and Libraries</li><li>Cloud Platforms</li><li>Data science</li><li>Development tools</li><li>Python packaging</li><li>Demographics</li></ul><p>We encourage you to check out the <a href="https://www.jetbrains.com/lp/python-developers-survey-2026/answers/" target="_blank">methodology</a> and the <a href="https://drive.google.com/drive/folders/1Sf8NN3GQFQ_0oAVvFvpyKmD6ggaRiTKY?usp=drive_link" target="_blank">raw data</a> for this year's Python Developers Survey, as well as those from past years (<a href="https://lp.jetbrains.com/python-developers-survey-2024/" target="_blank">2024</a>, <a href="https://lp.jetbrains.com/python-developers-survey-2023/" target="_blank">2023</a>, <a href="https://lp.jetbrains.com/python-developers-survey-2022/" target="_blank">2022</a>, <a href="https://lp.jetbrains.com/python-developers-survey-2021/" target="_blank">2021</a>, <a href="https://www.jetbrains.com/lp/python-developers-survey-2020" target="_blank">2020</a>, <a href="https://www.jetbrains.com/lp/python-developers-survey-2019/" target="_blank">2019</a>, <a href="https://www.jetbrains.com/research/python-developers-survey-2018/" target="_blank">2018</a>, and <a href="https://www.jetbrains.com/research/python-developers-survey-2017/" target="_blank">2017</a>). As a reminder, we intentionally launched the survey in January of 2026 (later than years prior) so that data collection and results can be completed and shared within the same calendar year. This means that there was no 2025 survey or data.&nbsp;</p><p>We would love to hear about what you learn by digging into the numbers! Share your results and comments with us on social media by mentioning JetBrains (<a href="https://www.linkedin.com/company/jetbrains" target="_blank">LinkedIn</a>, <a href="https://twitter.com/jetbrains" target="_blank">X</a>) and the PSF (<a href="https://bsky.app/profile/python.org" target="_blank">Bluesky</a>, <a href="https://fosstodon.org/@ThePSF" target="_blank">Mastodon</a>, <a href="https://www.linkedin.com/company/thepsf" target="_blank">LinkedIn</a>, <a href="https://x.com/ThePSF" target="_blank">X</a>) using the #PythonSurvey hashtag. Based on the feedback we received last year, we made adjustments to the 2026 survey, so we welcome suggestions and feedback that could help us improve again for next year!</p><p style="text-align: left;"></p><h2 style="text-align: left;">About the Python Software Foundation</h2><p>The Python Software Foundation is a US non-profit whose mission is to promote, protect, and advance the Python programming language, and to support and facilitate the growth of a diverse and international community of Python programmers. The PSF supports the Python community using corporate sponsorships, grants, and donations. Are you interested in sponsoring or donating to the PSF so we can continue supporting Python and its community? Check out our <a href="https://www.python.org/sponsors/application/" target="_blank">sponsorship program</a>, <a href="http://donate.python.org/" target="_blank">donate directly</a>, or contact our team at sponsors@python.org!</p>
-          </p>
-        </div>
-
-        <!-- Footer Section -->
-        <div class="mt-auto bg-base-200 p-4 rounded-b-2xl">
-          <div class="text-sm text-base-content/70 mb-2">
-            Posted on December 16, 2026 04:52 PM UTC by
-            <a href="http://pyfound.blogspot.com/atom.xml" class="link link-hover text-primary"
-              >Python Software Foundation</a
-            >
-          </div>
-          <a
-            href="https://pyfound.blogspot.com/2026/12/the-2026-python-developer-survey.html"
-            class="btn btn-secondary btn-sm w-full hover:btn-accent transition-colors duration-300"
-          >
-            Read More
-          </a>
-        </div>
-      </div>
-    </div>
-    
   </div>
   <div class="mt-8"><div class="btn-group my-4"><a href="index.html" class="btn">«</a><a href="index.html" class="btn hover:bg-primary hover:shadow-lg hover:shadow-primary/50">1</a><button class="btn btn-active hover:bg-primary hover:shadow-lg hover:shadow-primary/50">2</button><a href="index3.html" class="btn hover:bg-primary hover:shadow-lg hover:shadow-primary/50">3</a><a href="index4.html" class="btn hover:bg-primary hover:shadow-lg hover:shadow-primary/50">4</a><a href="index3.html" class="btn">»</a></div></div>
 </div>
@@ -1863,12 +2289,12 @@ What&rsquo;s new in 8.1.0?
 <ul class="menu p-4 w-80 min-h-full bg-base-200 text-base-content">
   <li class="menu-title">Stats</li>
   
-    <li><a>Total Entries: 9036</a></li>
-    <li><a>Unique Feeds: 369</a></li>
+    <li><a>Total Entries: 9103</a></li>
+    <li><a>Unique Feeds: 371</a></li>
     
 
   <li class="menu-title mt-4">Top Authors</li>
-  <div class="pl-4 max-h-48 overflow-y-auto"><li><a href="https://feeds.feedburner.com/doughellmann/python">Doug Hellmann (741)</a></li><li><a href="https://feeds.feedburner.com/doughellmann/python">Talk Python to Me (573)</a></li><li><a href="https://feeds.feedburner.com/doughellmann/python">Python Bytes (510)</a></li><li><a href="http://www.talkpythontome.com/episodes/rss">Awesome Python Applications (426)</a></li><li><a href="https://pythonbytes.fm/episodes/rss">Python Anywhere (217)</a></li></div>
+  <div class="pl-4 max-h-48 overflow-y-auto"><li><a href="https://feeds.feedburner.com/doughellmann/python">Doug Hellmann (742)</a></li><li><a href="https://feeds.feedburner.com/doughellmann/python">Talk Python to Me (573)</a></li><li><a href="https://feeds.feedburner.com/doughellmann/python">Python Bytes (510)</a></li><li><a href="https://feeds.feedburner.com/doughellmann/python">Awesome Python Applications (426)</a></li><li><a href="http://www.talkpythontome.com/episodes/rss">Python Anywhere (217)</a></li></div>
 
   <li class="menu-title mt-4">Feeds</li>
   <div class="pl-4 max-h-96 overflow-y-auto">
